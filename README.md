@@ -2,6 +2,8 @@
 
 用于管理实验室或个人的电子元件。按料号、型号、名称或规格找到元件，查看库存和库位，记录到货与领用；在投产前导入 BOM，按板数试算余量和缺口。多人可连接同一仓库服务，共用库存和操作流水。
 
+Parts-Ready helps electronics labs manage shared component inventory, find parts by location, and check a bill of materials against stock to see what’s missing before a build.
+
 当前 Windows 开发版为 **0.3.5**。本版覆盖规则匹配、人工确认和立创商城选料。Android 调试包属于早期版本，iOS 工程供开发构建。各版本的交付范围见 [版本记录](CHANGELOG.md)。
 
 ## 主要功能
@@ -16,7 +18,7 @@
 
 ### Windows 开发版
 
-在 [GitHub Releases](../../releases) 下载目标版本的 Windows x64 ZIP，将整个目录解压到自选位置，双击 `Inventory.Build.exe`。需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。开发包内含本机仓库服务。
+在 [GitHub Releases](https://github.com/2518245269/Parts-Ready/releases) 下载目标版本的 Windows x64 ZIP，将整个目录解压到自选位置，双击 `Inventory.Build.exe`。需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。开发包内含本机仓库服务。
 
 第一次使用可注册账号并在「我的仓库」创建仓库。已有共享仓库时，在登录页的「仓库服务设置」填写原服务的 HTTPS 地址，再用原账号登录。升级已有本机仓库前先备份数据。
 
