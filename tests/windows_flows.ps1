@@ -1,0 +1,283 @@
+param(
+    [Parameter(Mandatory)][string]$Client,
+    [string]$Service = 'http://127.0.0.1:18768',
+    [switch]$BundledService,
+    [switch]$Recovery
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class IntakeTestDialog
+{
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr previous, string className, string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr parameter, string value);
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr handle, uint message, IntPtr parameter, IntPtr value);
+}
+'@
+$automation = [System.Windows.Automation.AutomationElement]
+$tree = [System.Windows.Automation.TreeScope]
+$condition = [System.Windows.Automation.Condition]::TrueCondition
+
+function Request($Path, $Method = 'GET', $Body = $null) {
+    $parameters = @{ Uri = "$Service/api$Path"; Method = $Method }
+    if ($script:token) { $parameters.Headers = @{ Authorization = "Bearer $script:token" } }
+    if ($null -ne $Body) {
+        $parameters.ContentType = 'application/json; charset=utf-8'
+        $parameters.Body = ConvertTo-Json -InputObject $Body -Compress -Depth 8
+    }
+    Invoke-RestMethod @parameters
+}
+
+function Find-Element([scriptblock]$Filter, [string]$Description, $Parent = $script:Window) {
+    for ($attempt = 0; $attempt -lt 65; $attempt++) {
+        $found = $Parent.FindAll($tree::Descendants, $condition) |
+            Where-Object { try { & $Filter } catch [System.Windows.Automation.ElementNotAvailableException] { $false } } |
+            Select-Object -First 1
+        if ($null -ne $found) { return $found }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Missing: $Description"
+}
+
+function Named($Name) {
+    Find-Element { $_.Current.Name -eq $Name } $Name
+}
+
+function Click($Name) {
+    $element = Find-Element {
+        $_.Current.Name -eq $Name -and $_.Current.IsEnabled -and
+        ($_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button)
+    } $Name
+    $invoke = $null
+    $toggle = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+        $invoke.Invoke()
+    } elseif ($element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+        $toggle.Toggle()
+    } else {
+        $element.SetFocus()
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    }
+}
+
+function Fill($Name, $Value) {
+    $field = Find-Element {
+        $_.Current.Name -like "$Name*" -and $_.Current.IsEnabled -and
+        ($_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -or
+         $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Spinner)
+    } $Name
+    $pattern = $null
+    if (!$field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        throw "Cannot set $Name"
+    }
+    $pattern.SetValue($Value)
+}
+
+function Check-Text($Text) {
+    $null = Find-Element { ([string]$_.Current.Name).Contains($Text) } $Text
+}
+
+function Find-AppWindow($AppProcess) {
+    $pidQuery = [System.Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $AppProcess.Id)
+    for ($i = 0; $i -lt 80; $i++) {
+        $found = $automation::RootElement.FindFirst($tree::Children, $pidQuery)
+        if ($found) { return $found }
+        Start-Sleep -Milliseconds 200
+    }
+    throw 'Windows application did not open'
+}
+
+function Check-Balance($Expected) {
+    $quantity = (Request "$route/components/$($resistor.id)/balances")[0].quantity
+    if ($quantity -ne $Expected) { throw "Expected quantity $Expected, got $quantity" }
+}
+
+function Open-BomFile($Path) {
+    $picker = Find-Element {
+        $_.Current.Name -like '导入 CSV 或 XLSX*' -and
+        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button
+    } 'BOM 文件选择器'
+    $picker.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $dialog = Find-Element {
+        $_.Current.ClassName -eq '#32770' -and
+        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window
+    } 'BOM 打开文件对话框'
+    $handle = [IntPtr]$dialog.Current.NativeWindowHandle
+    $combo = [IntakeTestDialog]::GetDlgItem($handle, 1148)
+    $filename = [IntakeTestDialog]::FindWindowEx($combo, [IntPtr]::Zero, 'Edit', $null)
+    if ($filename -eq [IntPtr]::Zero) {
+        $inner = [IntakeTestDialog]::FindWindowEx($combo, [IntPtr]::Zero, 'ComboBox', $null)
+        $filename = [IntakeTestDialog]::FindWindowEx($inner, [IntPtr]::Zero, 'Edit', $null)
+    }
+    $open = [IntakeTestDialog]::GetDlgItem($handle, 1)
+    if ($filename -eq [IntPtr]::Zero -or $open -eq [IntPtr]::Zero) { throw 'The native file chooser controls were unavailable' }
+    $null = [IntakeTestDialog]::SendMessage($filename, 12, [IntPtr]::Zero, $Path)
+    $null = [IntakeTestDialog]::PostMessage($handle, 0x111, [IntPtr]1, $open)
+}
+
+$suffix = [guid]::NewGuid().ToString('N')
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:TEMP "inventory-acceptance-$suffix"
+$clientPath = (Resolve-Path -LiteralPath $Client).Path
+$ownedService = Join-Path (Split-Path -Parent $clientPath) 'service/Inventory.LocalService.exe'
+if ($Recovery) {
+    $fixtureDirectory = Split-Path -Parent $clientPath
+    $Service = 'http://127.0.0.1:8768'
+    if (Get-NetTCPConnection -LocalPort 8767,8768 -State Listen -ErrorAction SilentlyContinue) {
+        throw 'Recovery test needs ports 8767 and 8768'
+    }
+    & ./.venv/Scripts/python.exe tests/upgrade_fixture.py $fixtureDirectory
+    if ($LASTEXITCODE -ne 0) { throw 'Recovery fixture failed' }
+    $env:INVENTORY_DB = Join-Path $fixtureDirectory 'current.sqlite3'
+    $env:INVENTORY_LOCAL_STATE = Join-Path $fixtureDirectory 'runtime-state'
+    Set-Content -LiteralPath (Join-Path $fixtureDirectory 'development-legacy-database.txt') -Value (Join-Path $fixtureDirectory 'legacy.sqlite3') -Encoding UTF8
+}
+if ($BundledService) {
+    $Service = 'http://127.0.0.1:8766'
+    if (Get-NetTCPConnection -LocalPort 8766 -State Listen -ErrorAction SilentlyContinue) {
+        throw 'The bundled service test needs unused port 8766'
+    }
+    $env:INVENTORY_DB = Join-Path $PWD "artifacts/installed-$suffix.sqlite3"
+}
+$timer = [Diagnostics.Stopwatch]::StartNew()
+$process = Start-Process -FilePath $clientPath -PassThru -WindowStyle Normal
+try {
+    $ready = $false
+    for ($attempt = 0; $attempt -lt 60; $attempt++) {
+        try {
+            $ready = (Invoke-WebRequest -Uri "$Service/openapi.json" -UseBasicParsing -TimeoutSec 1).StatusCode -eq 200
+        } catch { }
+        if ($ready) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (!$ready) { throw 'Warehouse service did not start' }
+    if ($Recovery) {
+        $script:Window = Find-AppWindow $process
+        $null = Named '账号登录'
+        Click '注册新账号'
+        Fill '用户名' 'upgrade_fixture'
+        Fill '密码' 'UpgradeFixture-Password'
+        Click '注册并登录'
+        Check-Text '请返回登录'
+        Click '仓库服务设置'
+        Click '旧版工作区仓库'
+        Click '保存并返回登录'
+        Fill '用户名' 'upgrade_fixture'
+        Fill '密码' 'UpgradeFixture-Password'
+        Click '登录'
+        Click '升级验收旧仓 所有者'
+        Check-Text '24 件'
+        Check-Text '原始流水'
+        Click '退出登录'
+        $null = $process.CloseMainWindow()
+        if (!$process.WaitForExit(6000)) { throw 'Recovery test could not restart the desktop client' }
+        $process = Start-Process -FilePath $clientPath -PassThru -WindowStyle Normal
+        $script:Window = Find-AppWindow $process
+        Check-Text '旧版工作区仓库'
+        Fill '用户名' 'upgrade_fixture'
+        Fill '密码' 'UpgradeFixture-Password'
+        Click '登录'
+        Check-Text '24 件'
+        Check-Text '原始流水'
+        Click '检查更新'
+        Check-Text '当前版本 0.3.1'
+        Fill '更新源地址' 'http://updates.example.test/windows.json'
+        Click '检查新版本'
+        Check-Text '更新源须使用 HTTPS'
+        Click '返回'
+        Write-Output 'Windows upgrade acceptance passed: duplicate registration refused, original account reconnected to legacy stock and persisted across restart'
+        return
+    }
+    if ($BundledService) {
+        $sidecarPid = (Get-NetTCPConnection -LocalPort 8766 -State Listen | Select-Object -First 1).OwningProcess
+        if ((Get-Process -Id $sidecarPid).Path -ne $ownedService) { throw 'The response came from a different service' }
+        Write-Output "Installed sidecar started from selected folder in $($timer.ElapsedMilliseconds) ms"
+    }
+$credentials = @{ username = 'desktop_' + $suffix.Substring(0, 8); password = "WinLab-$suffix" }
+$null = Request '/accounts' 'POST' $credentials
+$script:token = (Request '/sessions' 'POST' $credentials).token
+$warehouse = Request '/warehouses' 'POST' @{ name = 'Windows 端到端验收仓' }
+$route = "/warehouses/$($warehouse.id)"
+$a3 = Request "$route/locations" 'POST' @{ name = 'A3' }
+$resistor = Request "$route/components" 'POST' @{
+    sku = 'R-017'; name = '薄膜电阻'; model = 'RX0603F10K'; catalog_code = 'C25804'; footprint = '0603'; specs = '10 kΩ 1%'
+}
+$null = Request "$route/components" 'POST' @{ sku = 'R-018'; name = '厚膜电阻'; footprint = '0603'; specs = '10 kΩ 5%' }
+$null = Request "$route/components" 'POST' @{ sku = 'WIRE-A'; name = '六芯线束 Rev.A'; kind = 'custom' }
+$null = Request "$route/stock-movements" 'POST' @{
+    component = $resistor.id; location = $a3.id; operation = 'receipt'; quantity = 12; reason = '验收期初'; operation_key = [guid]::NewGuid()
+}
+    $script:Window = Find-AppWindow $process
+    $null = Named '账号登录'
+    Click '仓库服务设置'
+    Fill '服务地址' $Service
+    Click '保存并返回登录'
+    Fill '用户名' $credentials.username
+    Fill '密码' $credentials.password
+    Click '登录'
+    Click 'Windows 端到端验收仓 所有者'
+    $null = Named '元件库'
+    Click '到货入库'
+    Click '批量入库'
+    Fill '粘贴到货清单' "R-017`t20`tA3`nR-017`t5`tA3`n10 kΩ 0603`t10`tA3`n六芯线束 Rev.B`t3`tA3"
+    Click '导入并匹配'
+    $null = Named '确认这 1 种、25 件'
+    Check-Text '疑似新件与拟新建'
+    Check-Text '待选'
+    $link = Named '查立创商城'
+    $valuePattern = $null
+    if ($link.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
+        if ($valuePattern.Current.Value -notlike 'https://so.szlcsc.com/global.html?k=*') {
+            throw 'Expected an encoded marketplace search link'
+        }
+    }
+    Check-Balance 12
+    Click '确认这 1 种、25 件'
+    Check-Text '已入库 25 件'
+    Check-Balance 37
+    Click '新草稿'
+    Click '单件快加'
+    Fill '标识或描述' 'R-017'
+    Check-Text '本仓候选'
+    Click '增加一件'
+    Click '增加一件'
+    Click '匹配并预览'
+    Click '确认这 1 种、2 件'
+    Check-Text '已入库 2 件'
+    Check-Balance 39
+    Click 'BOM 工作台'
+    Check-Text '导入 CSV 或 XLSX'
+    $fixture = Join-Path $env:TEMP "windows-bom-$suffix.csv"
+    [IO.File]::WriteAllText($fixture, "仓内料号,数量`r`nR-017,5`r`n", [System.Text.UTF8Encoding]::new($true))
+    Open-BomFile $fixture
+    Check-Text ([IO.Path]::GetFileName($fixture))
+    Click '匹配并试算'
+    Check-Text '1 行齐套'
+    Click '确认领料'
+    Check-Text '已入账'
+    Check-Balance 34
+    Write-Output 'Windows UI acceptance passed: login, batch 25 from 12 to 37, pending lines, marketplace link, live single arrival +2 and BOM issue -5'
+} catch {
+    if ($script:Window) {
+        $script:Window.FindAll($tree::Descendants, $condition) |
+            ForEach-Object { try { "$($_.Current.Name) $($_.Current.ControlType.ProgrammaticName)" } catch {} } |
+            Where-Object { $_ -match '窗口|文件名|打开|BOM|入库|库存|领料|余额|status' } |
+            Select-Object -First 35 | Write-Output
+    }
+    throw
+} finally {
+    if (!$process.HasExited) {
+        $null = $process.CloseMainWindow()
+    }
+    if ($BundledService -or $Recovery) {
+        $running = Get-Process -Name 'Inventory.LocalService' -ErrorAction SilentlyContinue | Where-Object Path -eq $ownedService
+        if ($running) { $running | Stop-Process -ErrorAction SilentlyContinue }
+    }
+}

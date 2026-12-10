@@ -1,0 +1,11 @@
+{
+  "appId": "io.inventory.components",
+  "appName": "元件库存与选型助手",
+  "webDir": "frontend/dist",
+  "android": {
+    "path": "clients/android"
+  },
+  "ios": {
+    "path": "clients/ios"
+  }
+}

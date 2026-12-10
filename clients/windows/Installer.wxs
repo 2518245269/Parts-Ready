@@ -1,0 +1,26 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="$(ProductName)" Manufacturer="Component Inventory"
+           Version="$(Version)" UpgradeCode="$(UpgradeCode)" Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseFile)" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="$(InstallName)" />
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Application">
+      <Files Directory="INSTALLFOLDER" Include="$(PublishDirectory)\**" />
+      <ComponentRef Id="AppShortcut" />
+    </Feature>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="AppShortcut" Guid="*">
+        <Shortcut Id="InventoryShortcut" Name="$(ProductName)"
+                  Target="[INSTALLFOLDER]Inventory.Build.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\$(InstallName)\Build"
+                       Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Package>
+</Wix>

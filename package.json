@@ -1,0 +1,28 @@
+{
+  "name": "component-inventory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite frontend",
+    "build": "vue-tsc --noEmit -p frontend/tsconfig.json && vite build frontend",
+    "sync:android": "npm run build && cap sync android",
+    "sync:ios": "npm run build && cap sync ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/ios": "8.6.3",
+    "vue": "3.5.47"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3",
+    "@vitejs/plugin-vue": "6.1.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.2",
+    "vue-tsc": "3.4.1"
+  },
+  "overrides": {
+    "tar": "8.1.6"
+  }
+}

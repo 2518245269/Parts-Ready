@@ -1,0 +1,3 @@
+* text=auto
+clients/android/gradlew text eol=lf
+clients/android/gradlew.bat text eol=crlf
