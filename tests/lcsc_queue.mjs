@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { collectProduct, decodeQueue, editQueueQuantity, settleDraftQuantities, validQuantity } from '../frontend/src/lcscQueue.ts'
+import { applyMarketDefault, collectProduct, decodeQueue, editItemLocation, editQueueQuantity,
+  settleDraftLocations, settleDraftQuantities, validQuantity } from '../frontend/src/lcscQueue.ts'
 
 const product = (model, code) => `名称：方针\n型号：${model}\n品牌：Ckmtw\n封装：插件,P=2.54mm\n编号：${code}`
 const twoPin = product('B-2100S02P-A110', 'C124375')
@@ -34,4 +35,15 @@ const saved = settleDraftQuantities(laterEdit, 'current', [{ market_entry: oneId
   new Map([[oneId, laterEdit[0].quantityEdit]]))
 assert.equal(saved[0].quantityEdit, undefined)
 assert.equal(settleDraftQuantities(saved, 'current', [{ market_entry: oneId, quantity: 9 }])[0].quantity, 9)
+const withDefault = applyMarketDefault(linked, 'current', 1)
+assert.deepEqual(withDefault.map(item => item.location), [1, 1])
+const changed = [editItemLocation(withDefault[0], 2, true), withDefault[1]]
+assert.deepEqual(applyMarketDefault(changed, 'current', 3).map(item => item.location), [2, 3])
+const enRoute = new Map([[oneId, changed[0].locationEdit]])
+const movedAgain = [editItemLocation(changed[0], 3, true), changed[1]]
+const oldReply = settleDraftLocations(movedAgain, 'current', [{ market_entry: oneId, location: 2, location_text: '' }], 1, enRoute)
+assert.equal(oldReply[0].location, 3)
+assert.equal(oldReply[0].locationEdit, movedAgain[0].locationEdit)
+const cleared = [editItemLocation(movedAgain[0], null, true), movedAgain[1]]
+assert.deepEqual(applyMarketDefault(cleared, 'current', 1).map(item => item.location), [null, 1])
 console.log('LCSC queue passed: multi-product, quantity, deduplication, conflict and batch transport')

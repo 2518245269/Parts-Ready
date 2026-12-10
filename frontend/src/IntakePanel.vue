@@ -2,7 +2,10 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import LcscPanel from './LcscPanel.vue'
 import type { LcscProduct } from './lcscProduct'
-import { clearPosted, editQueueQuantity, queueKey, readQueue, settleDraftQuantities, updateQueue, validQuantity } from './lcscQueue'
+import {
+  applyMarketDefault, clearPosted, defaultLocationKey, editItemLocation, editQueueQuantity, locationCatalogKey, queueKey,
+  readDefaultLocation, readQueue, setDefaultLocation, settleDraftLocations, settleDraftQuantities, updateQueue, validQuantity,
+} from './lcscQueue'
 
 type Request = <T>(path: string, method?: string, payload?: unknown) => Promise<T>
 type Location = { id: number; name: string }
@@ -45,6 +48,7 @@ type LocalDraft = {
   draft: Draft; rows: Row[]; mode: 'single' | 'batch'; paste: string; location: number | '';
   synced: string; updated: number; pending: boolean
 }
+type MarketEdits = { quantity: Map<string, string>; location: Map<string, string> }
 type Receipt = { receipt: string; total: number; username: string; allocations: (Group['allocations'][number] & { component: Part; movement: number })[] }
 
 const props = defineProps<{ warehouse: number; warehouseName: string; workspaceKey: string; editable: boolean; initialSku: string; request: Request }>()
@@ -195,38 +199,61 @@ function applyReceipt(updated: Draft) {
     .flatMap(row => row.market_entry ? [row.market_entry] : []))
 }
 
-function pendingQuantityEdits() {
+function pendingMarketEdits() {
   const current = draft.value
   const ids = new Set(pendingRows.value.map(row => row.market_entry).filter(Boolean))
-  return readQueue(props.workspaceKey).filter(item => item.draftId === current?.id && ids.has(item.id) && item.quantityEdit)
+  return readQueue(props.workspaceKey).filter(item => item.draftId === current?.id && ids.has(item.id) && (item.quantityEdit || item.locationEdit))
 }
 
-function readMarketQuantities() {
-  const pending = new Map(pendingQuantityEdits().map(item => [item.id, item.quantity]))
+function readMarketEdits() {
+  const pending = new Map(pendingMarketEdits().map(item => [item.id, item]))
   let changed = false
   for (const row of pendingRows.value) {
-    const quantity = row.market_entry ? pending.get(row.market_entry) : undefined
-    if (validQuantity(quantity) && row.quantity !== quantity) {
-      row.quantity = quantity
+    const item = row.market_entry ? pending.get(row.market_entry) : undefined
+    if (item?.quantityEdit && validQuantity(item.quantity) && row.quantity !== item.quantity) {
+      row.quantity = item.quantity
+      changed = true
+    }
+    if (item?.locationEdit && (row.location !== (item.location || '') || row.location_text)) {
+      row.location = item.location || ''
+      row.location_text = ''
       changed = true
     }
   }
   return changed
 }
 
-function settleMarketQuantities(sent?: Map<string, string>) {
+function settleMarketEdits(sent?: MarketEdits) {
   const current = draft.value
   if (!current || current.state !== 'open') return
   const items = readQueue(props.workspaceKey)
-  const next = settleDraftQuantities(items, current.id, pendingRows.value, sent)
-  if (next !== items) updateQueue(props.workspaceKey, rows => settleDraftQuantities(rows, current.id, pendingRows.value, sent))
-  readMarketQuantities()
+  const counts = settleDraftQuantities(items, current.id, pendingRows.value, sent?.quantity)
+  const next = settleDraftLocations(counts, current.id, pendingRows.value, defaultLocation.value || null, sent?.location)
+  if (next !== items) updateQueue(props.workspaceKey, () => next)
+  readMarketEdits()
 }
 
 function onMarketStorage(event: StorageEvent) {
-  if (event.key !== queueKey(props.workspaceKey) || !editableDraft.value || conflict.value) return
-  readMarketQuantities()
+  if (!draft.value || !editableDraft.value || conflict.value) return
+  if (event.key === defaultLocationKey(props.workspaceKey, draft.value.id)) {
+    defaultLocation.value = readDefaultLocation(props.workspaceKey, draft.value.id) || ''
+    return
+  }
+  if (event.key !== queueKey(props.workspaceKey)) return
+  readMarketEdits()
   marketSignal.value++
+}
+
+function adoptDefault(id: string) {
+  const location = readDefaultLocation(props.workspaceKey, id)
+  if (location !== undefined) defaultLocation.value = location || ''
+  else setDefaultLocation(props.workspaceKey, id, defaultLocation.value || null)
+}
+
+function initialLocation() {
+  const inherited = readDefaultLocation(props.workspaceKey, 'unbound')
+  if (inherited !== undefined && readQueue(props.workspaceKey).some(item => !item.draftId)) return inherited || ''
+  return locations.value.length === 1 ? locations.value[0].id : ''
 }
 
 async function refreshMarket() {
@@ -263,6 +290,8 @@ function start() {
   leaveDraft()
   adjusting = true
   draft.value = { id: crypto.randomUUID(), version: 0, state: 'open', rows: [], completed: {} }
+  defaultLocation.value = initialLocation()
+  adoptDefault(draft.value.id)
   rows.value = [blank(1)]
   preview.value = undefined
   previewPayload.value = ''
@@ -282,7 +311,11 @@ onMounted(() => run(async () => {
   const [stock] = await Promise.allSettled([
     props.request<Location[]>(`/warehouses/${props.warehouse}/locations`), loadDrafts(), refreshMarket(),
   ])
-  if (stock.status === 'fulfilled') locations.value = stock.value
+  if (stock.status === 'fulfilled') {
+    locations.value = stock.value
+    try { localStorage.setItem(locationCatalogKey(props.workspaceKey), JSON.stringify(stock.value)) }
+    catch { storageError.value = '暂时无法保存立创库位列表，请检查本机存储空间。' }
+  }
   if (locations.value.length === 1) defaultLocation.value = locations.value[0].id
   if (active && journal.value[active]) {
     await restoreDraft(active)
@@ -295,7 +328,7 @@ onMounted(() => run(async () => {
   }
 }))
 
-function applyDraft(updated: Draft, sent?: Map<string, string>) {
+function applyDraft(updated: Draft, sent?: MarketEdits) {
   adjusting = true
   draft.value = updated
   rows.value = updated.rows.map(row => ({
@@ -318,7 +351,8 @@ function applyDraft(updated: Draft, sent?: Map<string, string>) {
       }
     }
   } else {
-    settleMarketQuantities(sent)
+    adoptDefault(updated.id)
+    settleMarketEdits(sent)
     checkpoint()
   }
 }
@@ -338,6 +372,7 @@ async function restoreDraft(target: string) {
     mode.value = local.mode
     paste.value = local.paste
     defaultLocation.value = local.location
+    adoptDefault(target)
     synced.value = local.synced
     localSaved.value = true
     adjusting = false
@@ -347,7 +382,7 @@ async function restoreDraft(target: string) {
   try { remote = await props.request<Draft>(`${base}/${target}`) }
   catch (failure) {
     if (!local) throw failure
-    settleMarketQuantities()
+    settleMarketEdits()
     return
   }
   applyReceipt(remote)
@@ -355,6 +390,7 @@ async function restoreDraft(target: string) {
     adjusting = true
     mode.value = 'batch'
     paste.value = ''
+    defaultLocation.value = initialLocation()
     adjusting = false
     applyDraft(remote)
   } else if (local.synced === payload.value || sameRows(remote.rows, local.rows) || remote.state !== 'open') {
@@ -363,14 +399,17 @@ async function restoreDraft(target: string) {
       conflict.value = remote
     } else applyDraft(remote)
   } else if (remote.version > local.draft.version) {
-    const marketEdits = new Set(pendingQuantityEdits().map(item => item.id))
-    const withoutMarket = (input: Row[]) => input.map(row =>
-      row.market_entry && marketEdits.has(row.market_entry) ? { ...row, quantity: '' as const } : row)
+    const marketEdits = new Map(pendingMarketEdits().map(item => [item.id, item]))
+    const withoutMarket = (input: Row[]) => input.map(row => {
+      const item = row.market_entry ? marketEdits.get(row.market_entry) : undefined
+      return { ...row, quantity: item?.quantityEdit ? '' as const : row.quantity,
+        location: item?.locationEdit ? '' as const : row.location, location_text: item?.locationEdit ? '' : row.location_text }
+    })
     if (remote.version === local.draft.version + 1 && sameRows(withoutMarket(remote.rows), withoutMarket(local.rows))) {
       applyDraft(remote)
     } else conflict.value = remote
   }
-  if (!conflict.value) settleMarketQuantities()
+  if (!conflict.value) settleMarketEdits()
 }
 
 function sameRows(left: Row[], right: Row[]) {
@@ -453,9 +492,19 @@ function addPasted() {
 }
 
 function applyDefault() {
-  if (!defaultLocation.value) return
-  for (const row of pendingRows.value) {
-    if (!row.location && !row.location_text) row.location = defaultLocation.value
+  const current = draft.value
+  if (current) {
+    const location = defaultLocation.value || null
+    updateQueue(props.workspaceKey, items => applyMarketDefault(items, current.id, location))
+    setDefaultLocation(props.workspaceKey, current.id, location)
+    setDefaultLocation(props.workspaceKey, 'unbound', location)
+    readMarketEdits()
+    marketSignal.value++
+  }
+  if (defaultLocation.value) {
+    for (const row of pendingRows.value) {
+      if (!row.market_entry && !row.location && !row.location_text) row.location = defaultLocation.value
+    }
   }
 }
 
@@ -493,6 +542,11 @@ function addProducts(items: { product: LcscProduct; quantity: number | ''; id?: 
     let row = id ? pendingRows.value.find(item => item.market_entry === id) : undefined
     if (row) {
       row.quantity = quantity
+      const marketRow = id ? queue.get(id) : undefined
+      if (marketRow?.location !== undefined) {
+        row.location = marketRow.location || ''
+        row.location_text = ''
+      }
       continue
     }
     row = pendingRows.value.find(blankProductRow)
@@ -501,15 +555,21 @@ function addProducts(items: { product: LcscProduct; quantity: number | ''; id?: 
       row = rows.value[rows.value.length - 1]
     }
     const { catalog_code, catalog_url, ...fields } = product
+    const selection = id ? queue.get(id) : undefined
+    const location = selection?.locationOverride ? (selection.location || '') : (defaultLocation.value || '')
     Object.assign(row, {
       description: fields.name || fields.model || catalog_code,
       catalog_code, catalog_url, product: fields, quantity, deferred: false, market_entry: id || null,
+      ...(id ? { location, location_text: '' } : {}),
     })
   }
   checkpoint()
   const ids = new Set(accepted.map(item => item.id).filter(Boolean))
-  if (ids.size && localSaved.value) updateQueue(props.workspaceKey, queue =>
-    queue.map(item => ids.has(item.id) ? { ...item, draftId: current.id } : item))
+  if (ids.size && localSaved.value) {
+    const targets = new Map(pendingRows.value.map(row => [row.market_entry, row.location || null]))
+    updateQueue(props.workspaceKey, queue =>
+      queue.map(item => ids.has(item.id) ? { ...item, draftId: current.id, location: targets.get(item.id) } : item))
+  }
   if (pendingRows.value.length > 1) mode.value = 'batch'
   void run(savePreview)
 }
@@ -550,6 +610,24 @@ function editQuantity(row: Row, event: Event, complete = false) {
   if (complete && row.market_entry) input.value = String(row.quantity)
 }
 
+function editLocation(row: Row, event: Event) {
+  const field = event.target as HTMLSelectElement
+  const location = Number(field.value) || null
+  const current = draft.value
+  if (row.market_entry && current) {
+    try {
+      updateQueue(props.workspaceKey, items => items.map(item => item.id === row.market_entry && item.draftId === current.id
+        ? editItemLocation(item, location, true) : item))
+    } catch {
+      field.value = String(row.location)
+      storageError.value = '无法保存选料库位，请检查本机存储空间。'
+      return
+    }
+  }
+  row.location = location || ''
+  row.location_text = ''
+}
+
 function shiftQuantity(row: Row, change: number) {
   setQuantity(row, Math.max(row.market_entry ? 1 : 0, Math.min(2147483647, Number(row.quantity) + change)) || '')
 }
@@ -562,8 +640,12 @@ async function savePreview(makePreview = true) {
   }
   if (!draft.value) draft.value = { id: crypto.randomUUID(), version: 0, state: 'open', rows: [], completed: {} }
   const current = draft.value
-  readMarketQuantities()
-  const sent = new Map(pendingQuantityEdits().map(item => [item.id, item.quantityEdit!]))
+  readMarketEdits()
+  const pending = pendingMarketEdits()
+  const sent = {
+    quantity: new Map(pending.flatMap(item => item.quantityEdit ? [[item.id, item.quantityEdit] as const] : [])),
+    location: new Map(pending.flatMap(item => item.locationEdit ? [[item.id, item.locationEdit] as const] : [])),
+  }
   const saved = await props.request<SavedPreview>(`${base}/${current.id}`, 'POST', {
     version: current.version, rows: JSON.parse(payload.value), preview: makePreview,
   })
@@ -598,8 +680,8 @@ watch(liveQuery, (query, _, onCleanup) => {
 
 watch([payload, paste, mode, defaultLocation], checkpoint, { flush: 'sync' })
 watch([payload, busy, conflict, marketSignal], (_, __, onCleanup) => {
-  const pending = pendingQuantityEdits()
-  const signature = JSON.stringify([payload.value, pending.map(item => item.quantityEdit)])
+  const pending = pendingMarketEdits()
+  const signature = JSON.stringify([payload.value, pending.map(item => [item.quantityEdit, item.locationEdit])])
   if (busy.value || conflict.value || !editableDraft.value || (payload.value === synced.value && !pending.length) ||
     signature === attempted || (!draft.value?.version && !rows.value.some(rowHasContent)) || pendingRows.value.some(row =>
       !/^(?:C\d+)?$/i.test(row.catalog_code) || (row.new_part && !row.new_part.name))) return
@@ -620,9 +702,9 @@ async function showReceipt(number: string) {
 }
 
 async function confirm() {
-  if (readMarketQuantities()) {
+  if (readMarketEdits()) {
     await savePreview()
-    notice.value = '件数已更新，请按新的预览确认'
+    notice.value = '来料信息已更新，请按新的预览确认'
     return
   }
   const current = draft.value
@@ -737,7 +819,7 @@ function removeRow(row: Row) {
                     <button v-if="mode === 'single'" type="button" class="secondary" aria-label="增加一件" @click="shiftQuantity(row, 1)">＋</button>
                   </span>
                 </label>
-                <label>库位<select v-model="row.location" @change="row.location_text = ''">
+                <label>库位<select :value="row.location" :aria-label="row.market_entry ? `草稿库位 ${row.product?.model || row.description}` : undefined" @change="editLocation(row, $event)">
                   <option value="">{{ row.location_text ? `未识别：${row.location_text}` : '请选择' }}</option>
                   <option v-for="location in locations" :key="location.id" :value="location.id">{{ location.name }}</option>
                 </select></label>

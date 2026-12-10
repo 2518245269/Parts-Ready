@@ -1,13 +1,37 @@
 import { readLcscProduct } from './lcscProduct.ts'
 import type { LcscProduct } from './lcscProduct.ts'
 
-export type QueueItem = { product: LcscProduct; quantity: number; key: string; id: string; draftId?: string; quantityEdit?: string }
+export type QueueItem = {
+  product: LcscProduct; quantity: number; key: string; id: string; draftId?: string; quantityEdit?: string
+  location?: number | null; locationOverride?: boolean; locationEdit?: string
+}
 type DraftQuantity = { market_entry?: string | null; quantity: unknown }
+type DraftLocation = { market_entry?: string | null; location: number | ''; location_text: string }
+export type MarketLocation = { id: number; name: string }
 const maximumQuantity = 2147483647
 const keyText = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function queueKey(scope: string) { return `inventory.market-queue:${scope}` }
+export function locationCatalogKey(scope: string) { return `inventory.market-locations:${scope}` }
+export function defaultLocationKey(scope: string, draft: string) { return `inventory.market-default:${scope}:${draft}` }
+
+export function readLocationCatalog(scope: string): MarketLocation[] {
+  try {
+    const items = JSON.parse(localStorage.getItem(locationCatalogKey(scope)) || '[]')
+    return Array.isArray(items) ? items : []
+  } catch { return [] }
+}
+
+export function readDefaultLocation(scope: string, draft: string): number | null | undefined {
+  const current = localStorage.getItem(defaultLocationKey(scope, draft))
+  if (current === null) return undefined
+  return /^[1-9]\d*$/.test(current) ? Number(current) : null
+}
+
+export function setDefaultLocation(scope: string, draft: string, location: number | null) {
+  localStorage.setItem(defaultLocationKey(scope, draft), String(location ?? ''))
+}
 
 export function readQueue(scope: string): QueueItem[] {
   try {
@@ -29,6 +53,41 @@ export function editQueueQuantity(items: QueueItem[], id: string, quantity: numb
     if (item.id !== id || item.quantity === quantity || (expectedDraft && item.draftId !== expectedDraft)) return item
     return { ...item, quantity, quantityEdit: item.draftId ? crypto.randomUUID() : undefined }
   })
+}
+
+export function editItemLocation(item: QueueItem, location: number | null, override: boolean): QueueItem {
+  if (item.location === location && Boolean(item.locationOverride) === override) return item
+  return {
+    ...item, location, locationOverride: override,
+    locationEdit: item.draftId && item.location !== location ? crypto.randomUUID() : item.locationEdit,
+  }
+}
+
+export function applyMarketDefault(items: QueueItem[], draft: string, location: number | null) {
+  return items.map(item => (!item.draftId || item.draftId === draft) && !item.locationOverride
+    ? editItemLocation(item, location, false) : item)
+}
+
+export function settleDraftLocations(items: QueueItem[], draft: string, rows: DraftLocation[],
+  defaultLocation: number | null, sent = new Map<string, string>()) {
+  const locations = new Map(rows.filter(row => row.location || !row.location_text)
+    .map(row => [row.market_entry, row.location || null]))
+  let changed = false
+  const next = items.map(item => {
+    const location = locations.get(item.id)
+    if (item.draftId !== draft || location === undefined) return item
+    if (item.locationEdit) {
+      if (sent.get(item.id) !== item.locationEdit || item.location !== location) return item
+      changed = true
+      return { ...item, locationEdit: undefined }
+    }
+    if (item.location === location) return item
+    changed = true
+    // Existing explicit allocations should survive a later change to the batch default.
+    return { ...item, location, locationOverride: item.locationOverride ||
+      (item.location === undefined && location !== null) || location !== defaultLocation }
+  })
+  return changed ? next : items
 }
 
 export function settleDraftQuantities(items: QueueItem[], draftId: string, rows: DraftQuantity[], sent = new Map<string, string>()) {

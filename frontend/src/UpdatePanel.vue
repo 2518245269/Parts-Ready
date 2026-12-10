@@ -5,7 +5,8 @@ import type { Release } from './updates'
 
 const emit = defineEmits<{ close: [] }>()
 const version = import.meta.env.VITE_INVENTORY_VERSION || '0.3.1'
-const configured = import.meta.env.VITE_INVENTORY_UPDATE_MANIFEST || ''
+const officialSource = 'https://raw.githubusercontent.com/2518245269/Parts-Ready/refs/heads/codex/windows-updates/windows.json'
+const configured = import.meta.env.VITE_INVENTORY_UPDATE_MANIFEST || officialSource
 const source = ref(localStorage.getItem('inventory.update-manifest') || configured)
 const release = ref<Release>()
 const busy = ref(false)
@@ -52,6 +53,14 @@ async function download() {
   window.setTimeout(() => URL.revokeObjectURL(url), 30000)
   notice.value = '文件已完成 SHA-256 校验，可以保存到本机'
 }
+
+function resetSource() {
+  localStorage.removeItem('inventory.update-manifest')
+  source.value = configured
+  release.value = undefined
+  notice.value = ''
+  error.value = ''
+}
 </script>
 
 <template>
@@ -62,6 +71,7 @@ async function download() {
       <form class="intake-links" @submit.prevent="run(check)">
         <label>更新源地址<input v-model.trim="source" type="url" required placeholder="https://发布站点/windows.json" @input="release = undefined" /></label>
         <button type="submit" :disabled="busy">{{ busy ? '处理中' : '检查新版本' }}</button>
+        <button v-if="source !== configured" type="button" class="secondary" :disabled="busy" @click="resetSource">恢复默认更新源</button>
       </form>
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
       <p v-if="error" class="notice error" role="alert">{{ error }}</p>
@@ -70,6 +80,7 @@ async function download() {
         <p class="release-notes">{{ release.notes }}</p>
         <p>{{ release.file }} · {{ Math.ceil(release.bytes / 1024) }} KB</p>
         <button type="button" :disabled="busy" @click="run(download)">校验并下载</button>
+        <p>解压到新目录并启动新版，登录时沿用原仓库服务。</p>
       </div>
     </section>
   </main>

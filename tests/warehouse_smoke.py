@@ -9,13 +9,13 @@ from urllib.request import Request, urlopen
 BASE_URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
 
 
-def call(path, expected=200, token=None, method="GET", body=None):
+def call(path, expected=200, token=None, method="GET", body=None, *, base_url=BASE_URL):
     headers = {"Origin": "https://inventory.localhost"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if body is not None:
         headers["Content-Type"] = "application/json"
-    request = Request(BASE_URL + "/api" + path, headers=headers, method=method,
+    request = Request(base_url + "/api" + path, headers=headers, method=method,
                       data=None if body is None else json.dumps(body).encode())
     try:
         response = urlopen(request, timeout=10)

@@ -1,6 +1,8 @@
 """Acceptance for warehouse search and saved, partially confirmed arrivals."""
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+import sys
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -8,6 +10,7 @@ from warehouse_smoke import call, register
 
 
 def main():
+    peer_call = partial(call, base_url=sys.argv[2]) if len(sys.argv) > 2 else call
     owner, editor, reader = (register()["token"] for _ in range(3))
     warehouse = call("/warehouses", 201, owner, "POST", {"name": "到货验收仓"})
     other = call("/warehouses", 201, owner, "POST", {"name": "同号隔离仓"})
@@ -92,12 +95,13 @@ def main():
     source[1]["location"] = a3
     joined = save(source, 2, endpoint)
     receipt_body = confirmation(joined)
-    call(endpoint + "/confirm", 403, reader, "POST", receipt_body)
+    peer_call(endpoint + "/confirm", 403, reader, "POST", receipt_body)
 
     def confirm(token):
         payload = receipt_body if token == owner else {**receipt_body, "operation_key": str(uuid4())}
         try:
-            return call(endpoint + "/confirm", token=token, method="POST", body=payload), payload
+            submit = call if token == owner else peer_call
+            return submit(endpoint + "/confirm", token=token, method="POST", body=payload), payload
         except AssertionError as error:
             assert error.args[0][2] == 409
             return None, payload
@@ -107,13 +111,13 @@ def main():
     assert sum(response is not None for response, _ in results) == 1
     response, winning_payload = next((response, payload) for response, payload in results if response)
     assert call(endpoint + "/confirm", token=owner, method="POST", body=winning_payload) == response
-    assert call(balance, token=reader)[0]["quantity"] == 37
+    assert peer_call(balance, token=reader)[0]["quantity"] == call(balance, token=owner)[0]["quantity"] == 37
     assert search("WIRE-B")[0]["quantity"] == 3
     assert response["total"] == 28 and set(response["draft"]["completed"]) == {"1", "2", "4"}
-    ledger = call(movements, token=editor)["items"]
+    ledger = peer_call(movements, token=editor)["items"]
     assert sorted(entry["delta"] for entry in ledger if entry["reference"] == response["receipt"]) == [3, 25]
 
-    resumed = call(endpoint, token=editor)
+    resumed = peer_call(endpoint, token=editor)
     source[2]["component"] = r5["id"]
     saved = save(source, resumed["version"], endpoint, editor)
     second = call(endpoint + "/confirm", token=editor, method="POST", body=confirmation(saved))

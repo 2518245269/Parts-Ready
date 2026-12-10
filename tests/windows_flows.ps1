@@ -3,7 +3,12 @@ param(
     [string]$Service = 'http://127.0.0.1:18768',
     [switch]$BundledService,
     [switch]$Recovery,
-    [switch]$Lcsc
+    [switch]$Lcsc,
+    [string]$PreviousClient,
+    [string]$UpdateManifest,
+    [string]$DownloadedZip,
+    [string]$ClientService,
+    [switch]$IntakeOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,8 +42,8 @@ function Request($Path, $Method = 'GET', $Body = $null) {
     Invoke-RestMethod @parameters
 }
 
-function Find-Element([scriptblock]$Filter, [string]$Description, $Parent = $script:Window) {
-    for ($attempt = 0; $attempt -lt 65; $attempt++) {
+function Find-Element([scriptblock]$Filter, [string]$Description, $Parent = $script:Window, [int]$Attempts = 65) {
+    for ($attempt = 0; $attempt -lt $Attempts; $attempt++) {
         $found = $Parent.FindAll($tree::Descendants, $condition) |
             Where-Object { try { & $Filter } catch [System.Windows.Automation.ElementNotAvailableException] { $false } } |
             Select-Object -First 1
@@ -85,8 +90,51 @@ function Fill($Name, $Value) {
     $pattern.SetValue($Value)
 }
 
-function Check-Text($Text) {
-    $null = Find-Element { ([string]$_.Current.Name).Contains($Text) } $Text
+function Check-Text($Text, [int]$Attempts = 65) {
+    $null = Find-Element { ([string]$_.Current.Name).Contains($Text) } $Text -Attempts $Attempts
+}
+
+function Location-Combo($Name) {
+    $combo = Find-Element {
+        $_.Current.Name -eq $Name -and $_.Current.IsEnabled -and
+        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox
+    } $Name
+    return $combo
+}
+
+function Select-Location($Name, $Index, $Expected) {
+    for ($attempt = 0; $attempt -lt 4; $attempt++) {
+        $combo = Location-Combo $Name
+        $combo.SetFocus()
+        $expand = $null
+        if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+            $expand.Expand()
+            [System.Windows.Forms.SendKeys]::SendWait('{HOME}' + ('{DOWN}' * $Index) + '{ENTER}')
+        } else {
+            [System.Windows.Forms.SendKeys]::SendWait('{F4}{HOME}' + ('{DOWN}' * $Index) + '{ENTER}')
+        }
+        Start-Sleep -Milliseconds 250
+        $value = $null
+        if ($combo.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value) -and
+            $value.Current.Value -eq $Expected) { return }
+    }
+    Check-Location $Name $Expected
+}
+
+function Check-Location($Name, $Expected) {
+    $combo = Location-Combo $Name
+    $value = $null
+    $selection = $null
+    for ($attempt = 0; $attempt -lt 50; $attempt++) {
+        if ($combo.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+            $actual = $value.Current.Value
+        } elseif ($combo.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$selection)) {
+            $actual = ($selection.Current.GetSelection() | ForEach-Object { $_.Current.Name }) -join ', '
+        }
+        if ($actual -eq $Expected) { return }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Expected the selection $Expected in $Name but got '$actual'"
 }
 
 function Find-AppWindow($AppProcess) {
@@ -131,6 +179,14 @@ $suffix = [guid]::NewGuid().ToString('N')
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:TEMP "inventory-acceptance-$suffix"
 $clientPath = (Resolve-Path -LiteralPath $Client).Path
 $ownedService = Join-Path (Split-Path -Parent $clientPath) 'service/Inventory.LocalService.exe'
+$previousService = $null
+$launchPath = $clientPath
+if ($PreviousClient) {
+    if (!$BundledService -or $Recovery) { throw 'Upgrade requires the portable bundled service' }
+    $launchPath = (Resolve-Path -LiteralPath $PreviousClient).Path
+    $previousService = Join-Path (Split-Path -Parent $launchPath) 'service/Inventory.LocalService.exe'
+    $env:INVENTORY_LOCAL_STATE = Join-Path $env:TEMP "inventory-upgrade-state-$suffix"
+}
 if ($Recovery) {
     $fixtureDirectory = Split-Path -Parent $clientPath
     $Service = 'http://127.0.0.1:8772'
@@ -144,14 +200,15 @@ if ($Recovery) {
     Set-Content -LiteralPath (Join-Path $fixtureDirectory 'development-legacy-database.txt') -Value (Join-Path $fixtureDirectory 'legacy.sqlite3') -Encoding UTF8
 }
 if ($BundledService) {
-    $Service = 'http://127.0.0.1:8766'
-    if (Get-NetTCPConnection -LocalPort 8766 -State Listen -ErrorAction SilentlyContinue) {
-        throw 'The bundled service test needs unused port 8766'
+    $bundledPort = if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $launchPath) 'development-legacy-database.txt')) { 8771 } else { 8766 }
+    $Service = "http://127.0.0.1:$bundledPort"
+    if (Get-NetTCPConnection -LocalPort $bundledPort -State Listen -ErrorAction SilentlyContinue) {
+        throw "The bundled service test needs unused port $bundledPort"
     }
     $env:INVENTORY_DB = Join-Path $PWD "artifacts/installed-$suffix.sqlite3"
 }
 $timer = [Diagnostics.Stopwatch]::StartNew()
-$process = Start-Process -FilePath $clientPath -PassThru -WindowStyle Normal
+$process = Start-Process -FilePath $launchPath -PassThru -WindowStyle Normal
 try {
     $ready = $false
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
@@ -191,7 +248,7 @@ try {
         Check-Text '24 件'
         Check-Text '原始流水'
         Click '检查更新'
-        Check-Text '当前版本 0.3.5'
+        Check-Text '当前版本 0.3.6'
         Fill '更新源地址' 'http://updates.example.test/windows.json'
         Click '检查新版本'
         Check-Text '更新源须使用 HTTPS'
@@ -200,8 +257,8 @@ try {
         return
     }
     if ($BundledService) {
-        $sidecarPid = (Get-NetTCPConnection -LocalPort 8766 -State Listen | Select-Object -First 1).OwningProcess
-        if ((Get-Process -Id $sidecarPid).Path -ne $ownedService) { throw 'The response came from a different service' }
+        $sidecarPid = (Get-NetTCPConnection -LocalPort $bundledPort -State Listen | Select-Object -First 1).OwningProcess
+        if ((Get-Process -Id $sidecarPid).Path -ne ($previousService ?? $ownedService)) { throw 'The response came from a different service' }
         Write-Output "Installed sidecar started from selected folder in $($timer.ElapsedMilliseconds) ms"
     }
 $credentials = @{ username = 'desktop_' + $suffix.Substring(0, 8); password = "WinLab-$suffix" }
@@ -221,13 +278,66 @@ $null = Request "$route/stock-movements" 'POST' @{
     $script:Window = Find-AppWindow $process
     $null = Named '账号登录'
     Click '仓库服务设置'
-    Fill '服务地址' $Service
+    Fill '服务地址' $(if ($ClientService) { $ClientService } else { $Service })
     Click '保存并返回登录'
     Fill '用户名' $credentials.username
     Fill '密码' $credentials.password
     Click '登录'
     Click 'Windows 端到端验收仓 所有者'
     $null = Named '元件库'
+    if ($PreviousClient) {
+        Click '到货入库'
+        Click '批量入库'
+        Fill '粘贴到货清单' "R-017`t9`tA3"
+        Click '导入并匹配'
+        Check-Text '确认这 1 种、9 件'
+        Click '保存到草稿'
+        Check-Text '已保存到草稿'
+        Check-Balance 12
+        Click '检查更新'
+        Check-Text '当前版本 0.3.5'
+        if ($UpdateManifest) {
+            Fill '更新源地址' $UpdateManifest
+            Click '检查新版本'
+            Check-Text '可用版本 0.3.6'
+            Click '校验并下载'
+            Check-Text '文件已完成 SHA-256 校验' 620
+            if ($DownloadedZip) {
+                $manifest = Invoke-RestMethod -Uri $UpdateManifest
+                for ($i = 0; $i -lt 60 -and !(Test-Path -LiteralPath $DownloadedZip); $i++) { Start-Sleep -Milliseconds 200 }
+                if ((Get-FileHash -LiteralPath $DownloadedZip).Hash -ne $manifest.sha256) { throw 'Downloaded ZIP SHA-256 differs from the manifest' }
+            }
+        }
+        $null = $process.CloseMainWindow()
+        if (!$process.WaitForExit(7000)) { throw 'The old client did not close' }
+        Get-Process -Id $sidecarPid -ErrorAction Stop | Stop-Process
+        Wait-Process -Id $sidecarPid -Timeout 8 -ErrorAction SilentlyContinue
+        $process = Start-Process -FilePath $clientPath -PassThru -WindowStyle Normal
+        $script:Window = Find-AppWindow $process
+        Fill '用户名' $credentials.username
+        Fill '密码' $credentials.password
+        Click '登录'
+        Check-Text '12 件'
+        Check-Balance 12
+        $ledger = Request "$route/stock-movements"
+        if ($ledger.items[0].reason -ne '验收期初') { throw 'Original stock movement missing after upgrade' }
+        Click '到货入库'
+        Check-Text '已恢复上次的入库草稿'
+        Click '匹配并预览'
+        Check-Text '确认这 1 种、9 件'
+        Click '确认这 1 种、9 件'
+        Check-Text '已入库 9 件'
+        Check-Balance 21
+        if ((Request "$route/components/$($resistor.id)/balances")[0].id -ne $a3.id) { throw 'Restored draft did not post to A3' }
+        if ($UpdateManifest) {
+            Click '检查更新'
+            Check-Text '当前版本 0.3.6'
+            Click '检查新版本'
+            Check-Text '当前版本 0.3.6 已是最新可用版本'
+        }
+        Write-Output 'Windows 0.3.5 to 0.3.6: original sign-in, selected warehouse, stock 12, original movement, draft 9 at A3, final stock 21'
+        return
+    }
     Click '到货入库'
     Click '批量入库'
     Fill '粘贴到货清单' "R-017`t20`tA3`nR-017`t5`tA3`n10 kΩ 0603`t10`tA3`n六芯线束 Rev.B`t3`tA3"
@@ -256,6 +366,10 @@ $null = Request "$route/stock-movements" 'POST' @{
     Click '确认这 1 种、2 件'
     Check-Text '已入库 2 件'
     Check-Balance 39
+    if ($IntakeOnly) {
+        Write-Output 'Windows intake acceptance passed: shared warehouse, batch receipt 25, single receipt 2, final balance 39'
+        return
+    }
     Click 'BOM 工作台'
     Check-Text '导入 CSV 或 XLSX'
     $fixture = Join-Path $env:TEMP "windows-bom-$suffix.csv"
@@ -268,6 +382,7 @@ $null = Request "$route/stock-movements" 'POST' @{
     Check-Text '已入账'
     Check-Balance 34
     if ($Lcsc) {
+        $b2 = Request "$route/locations" 'POST' @{ name = 'B2' }
         Click '到货入库'
         Click '立创商城选料'
         Click '在软件内打开立创商城'
@@ -286,6 +401,9 @@ $null = Request "$route/stock-movements" 'POST' @{
             [System.Windows.Forms.Clipboard]::SetText(($two -join [Environment]::NewLine))
             Check-Text 'B-2100S03P-A110'
             Fill '实收件数 B-2100S03P-A110' '7'
+            Select-Location '立创默认库位' 1 'A3'
+            Check-Location '立创默认库位' 'A3'
+            Select-Location '商品库位 B-2100S03P-A110' 3 'B2'
             [System.Windows.Forms.Clipboard]::SetText(($one -join [Environment]::NewLine))
             Check-Text '商品已在列表中，保留原数量'
             Check-Text '2 种 · 11 件'
@@ -320,10 +438,13 @@ $null = Request "$route/stock-movements" 'POST' @{
         Click '更新预览'
         Check-Text '确认这 1 种、6 件'
         Fill '草稿实收件数 B-2100S02P-A110' '5'
+        Select-Location '草稿库位 B-2100S02P-A110' 2 'B2'
         Click '在软件内打开立创商城'
         $marketDialog = Find-Element { $_.Current.Name -eq '立创商城 · 选料' -and $_.Current.ProcessId -eq $process.Id } '数量同步的商城列表' $automation::RootElement
         $script:Window = $marketDialog
         Check-Text '2 种 · 12 件'
+        Check-Location '商品库位 B-2100S02P-A110' 'B2'
+        Select-Location '商品库位 B-2100S02P-A110' 2 'A3'
         Fill '实收件数 B-2100S02P-A110' '8'
         Check-Text '2 种 · 15 件'
         $marketDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
@@ -358,6 +479,14 @@ $null = Request "$route/stock-movements" 'POST' @{
             throw 'Expected both copied manufacturer parts to retain their quantities'
         }
         Click '新草稿'
+        Click '立创商城选料'
+        Click '在软件内打开立创商城'
+        $mainWindow = $script:Window
+        $marketDialog = Find-Element { $_.Current.Name -eq '立创商城 · 选料' -and $_.Current.ProcessId -eq $process.Id } '新批次的商城列表' $automation::RootElement
+        $script:Window = $marketDialog
+        Check-Location '立创默认库位' '暂不指定'
+        $marketDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        $script:Window = $mainWindow
         Click '批量入库'
         Fill '粘贴到货清单' "R-017`t9`tA3"
         $null = $process.CloseMainWindow()
@@ -372,7 +501,13 @@ $null = Request "$route/stock-movements" 'POST' @{
         Click '导入并匹配'
         Check-Text '确认这 1 种、9 件'
         Check-Balance 34
+        $oneBalance = (Request "$route/components/$($verified.id)/balances")[0]
+        $twoBalance = (Request "$route/components/$($second.id)/balances")[0]
+        if ($oneBalance.id -ne $a3.id -or $twoBalance.id -ne $b2.id) {
+            throw 'Expected the first commodity in A3 and the individual override in B2'
+        }
         Write-Output 'Windows draft acceptance passed: sidebar 6, draft 5, sidebar 8, latest stock 8 + 7, restart resume and partial receipt cleanup'
+        Write-Output 'Windows location acceptance passed: queue default A3, override B2, draft-to-sidebar and sidebar-to-draft changes'
         Write-Output 'Windows local-only draft acceptance passed: unprocessed clipboard text restored after close and restart'
     }
     Write-Output 'Windows UI acceptance passed: login, batch 25 from 12 to 37, pending lines, marketplace link, live single arrival +2 and BOM issue -5'
@@ -389,7 +524,7 @@ $null = Request "$route/stock-movements" 'POST' @{
         $null = $process.CloseMainWindow()
     }
     if ($BundledService -or $Recovery) {
-        $running = Get-Process -Name 'Inventory.LocalService' -ErrorAction SilentlyContinue | Where-Object Path -eq $ownedService
+        $running = Get-Process -Name 'Inventory.LocalService' -ErrorAction SilentlyContinue | Where-Object { $_.Path -in @($ownedService, $previousService) }
         if ($running) { $running | Stop-Process -ErrorAction SilentlyContinue }
     }
 }

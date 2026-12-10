@@ -41,7 +41,7 @@ MSI 为当前用户安装。开始菜单打开 **Component Inventory**。测试�
 
 #### 在线更新源
 
-Windows 的“检查更新”接受发布方提供的 HTTPS JSON 清单地址。发布时可通过环境变量 `VITE_INVENTORY_UPDATE_MANIFEST` 预置，或由用户在应用里配置。服务器需允许 `https://inventory.localhost` 跨域读取清单和同源的 ZIP 或 MSI 文件。使用实际文件读数填写 `bytes` 与 `sha256`，文件和清单使用直达地址。
+Windows 0.3.6 预置[官方更新清单](https://raw.githubusercontent.com/2518245269/Parts-Ready/refs/heads/codex/windows-updates/windows.json)，0.3.5 等旧开发版可手动填写此地址。自建发行可通过环境变量 `VITE_INVENTORY_UPDATE_MANIFEST` 预置，或由用户在应用里配置。服务器需允许 `https://inventory.localhost` 跨域读取清单和同源的 ZIP 或 MSI 文件。使用实际文件读数填写 `bytes` 与 `sha256`，文件和清单使用直达地址。
 
 ```json
 {
@@ -54,7 +54,7 @@ Windows 的“检查更新”接受发布方提供的 HTTPS JSON 清单地址。
 }
 ```
 
-检查发现新版后，用户可选择校验并下载。应用核对实际大小和 SHA-256 后交给 Windows 保存。发布源未配置时需要填写地址。
+官方更新源使用 `codex/windows-updates` 分支。发布时提交新版 ZIP 到 `versions/<版本>/`，更新根目录的 `windows.json`，将文件和清单一起推送。每个已发布的版本使用独立路径，避免缓存把旧清单与新文件配对。检查发现新版后，应用核对实际大小和 SHA-256 后交给 Windows 保存。退出旧版并重启 Windows 后可解压到新目录启动新版。
 
 安装版启动时自动检查并启动随包的本机服务，地址为 `http://127.0.0.1:8766`，数据默认保存在 `%LOCALAPPDATA%\ComponentInventory\data\inventory.sqlite3`。独立的 8766 端口用于保留 0.2.0 开发服务及其原有数据。要继续使用原仓库，在登录页下方的“仓库服务设置”选择已升级的原服务地址。升级原服务前先备份其数据文件。
 
