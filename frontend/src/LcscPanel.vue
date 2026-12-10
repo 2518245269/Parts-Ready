@@ -2,8 +2,11 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { readLcscProduct } from './lcscProduct'
 import type { LcscProduct } from './lcscProduct'
+import { decodeQueue } from './lcscQueue'
+import type { QueueItem } from './lcscQueue'
 
-const emit = defineEmits<{ add: [product: LcscProduct] }>()
+const props = defineProps<{ capacity: number }>()
+const emit = defineEmits<{ add: [product: LcscProduct]; batch: [items: QueueItem[]] }>()
 type DesktopBridge = EventTarget & { postMessage(message: string): void }
 const desktop = (window as Window & { chrome?: { webview?: DesktopBridge } }).chrome?.webview
 const text = ref('')
@@ -45,15 +48,21 @@ async function readClipboard() {
 
 function openStore() {
   const value = keyword.value || product.value?.catalog_code || product.value?.model || ''
-  desktop?.postMessage('lcsc.open:' + value)
+  desktop?.postMessage(`lcsc.open:${props.capacity}:${value}`)
 }
 
 function receiveProduct(event: Event) {
   const message = (event as MessageEvent).data
-  if (typeof message !== 'string' || !message.startsWith('lcsc.copy:')) return
-  text.value = message.slice('lcsc.copy:'.length)
-  recognize()
-  if (product.value?.model) add()
+  if (typeof message !== 'string' || !message.startsWith('lcsc.batch:')) return
+  try {
+    const items = decodeQueue(message.slice('lcsc.batch:'.length), props.capacity)
+    emit('batch', items)
+    error.value = ''
+    status.value = `${items.length} 种商品已带回草稿，请核对匹配及库位`
+  } catch (failure) {
+    status.value = ''
+    error.value = failure instanceof Error ? failure.message : '未能带回商品列表'
+  }
 }
 
 onMounted(() => desktop?.addEventListener('message', receiveProduct))
@@ -75,7 +84,7 @@ function add() {
         <a v-if="keyword || product" :href="searchLink" target="_blank" rel="noopener noreferrer">在立创商城搜索</a>
       </div>
       <div v-if="desktop" class="actions intake-links">
-        <button type="button" class="secondary" @click="openStore">在软件内打开立创商城</button>
+        <button type="button" class="secondary" :disabled="capacity === 0" @click="openStore">在软件内打开立创商城</button>
       </div>
       <div class="intake-input">
         <label>粘贴立创商品信息

@@ -219,24 +219,36 @@ function prepareNew(row: Row) {
   }
 }
 
-function addProduct(product: LcscProduct) {
-  const { catalog_code, catalog_url, ...fields } = product
-  let row = pendingRows.value.find(item => !item.description && !item.component && !item.new_part && !item.catalog_code && !item.product)
-  if (!row) {
-    if (rows.value.length >= 250) {
-      error.value = '草稿已达 250 行，请另开一份草稿'
-      return
-    }
-    rows.value.push(blank(nextLine()))
-    row = rows.value[rows.value.length - 1]
-    if (pendingRows.value.length > 1) mode.value = 'batch'
+function blankProductRow(item: Row) {
+  return !item.description && !item.component && !item.new_part && !item.catalog_code &&
+    !item.catalog_url && !item.product && !item.quantity && !item.raw_quantity
+}
+
+const marketCapacity = computed(() => 250 - rows.value.length + pendingRows.value.filter(blankProductRow).length)
+
+function addProducts(items: { product: LcscProduct; quantity: number | '' }[]) {
+  if (items.length > marketCapacity.value) {
+    error.value = '草稿最多 250 行，请减少选料数量或另开草稿'
+    return
   }
-  row.description = fields.name || fields.model || catalog_code
-  row.catalog_code = catalog_code
-  row.catalog_url = catalog_url
-  row.product = fields
-  row.deferred = false
+  for (const { product, quantity } of items) {
+    let row = pendingRows.value.find(blankProductRow)
+    if (!row) {
+      rows.value.push(blank(nextLine()))
+      row = rows.value[rows.value.length - 1]
+    }
+    const { catalog_code, catalog_url, ...fields } = product
+    Object.assign(row, {
+      description: fields.name || fields.model || catalog_code,
+      catalog_code, catalog_url, product: fields, quantity, deferred: false,
+    })
+  }
+  if (pendingRows.value.length > 1) mode.value = 'batch'
   void run(savePreview)
+}
+
+function addProduct(product: LcscProduct) {
+  addProducts([{ product, quantity: '' }])
 }
 
 function selectPart(row: Row, id: number | '') {
@@ -346,7 +358,7 @@ async function cancel() {
         <button v-if="editable" type="button" class="secondary" @click="start">新草稿</button>
       </div>
       <template v-if="editableDraft">
-        <LcscPanel @add="addProduct" />
+        <LcscPanel :capacity="marketCapacity" @add="addProduct" @batch="addProducts" />
         <div class="intake-modes actions" aria-label="入库录入方式">
           <button type="button" :class="{ secondary: mode !== 'single' }" :aria-pressed="mode === 'single'" @click="changeMode('single')">单件快加</button>
           <button type="button" :class="{ secondary: mode !== 'batch' }" :aria-pressed="mode === 'batch'" @click="changeMode('batch')">批量入库</button>

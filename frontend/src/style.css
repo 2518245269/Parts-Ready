@@ -80,6 +80,16 @@ footer { max-width: 78rem; margin: auto; padding: 0 1.5rem 1rem; }
 .checkbox { display: flex; gap: .55rem; align-items: center; margin: 0; }
 .checkbox input[type="checkbox"] { width: auto; }
 .release-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.market-queue { padding: 1.1rem; margin: 0; overflow-wrap: anywhere; }
+.market-queue h1 { font-size: 1.25rem; }
+.market-queue header { margin-bottom: .75rem; }
+.market-queue-tools { display: flex; gap: .5rem; align-items: center; justify-content: space-between; }
+.market-queue-tools button { margin: 0; }
+.market-queue-items { list-style: none; padding: 0; }
+.market-queue-items li { background: white; border: 1px solid #cbd9d0; border-radius: .55rem; padding: .7rem; margin-block: .55rem; }
+.market-queue-items li[id] { border-color: #20594d; }
+.market-queue-items small { display: block; margin-block: .2rem; }
+.market-queue-items input { display: block; border: 1px solid #788e86; border-radius: .35rem; padding: .45rem; }
 @media print {
   body:has(.bom-pick) *:not(:has(.bom-pick), .bom-pick, .bom-pick *) { display: none; }
   body:has(.bom-pick) .layout { display: block; }

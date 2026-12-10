@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -21,7 +23,7 @@ internal static class Program
 
 internal sealed class InventoryWindow : Form
 {
-    private const string AppHost = "inventory.localhost";
+    internal const string AppHost = "inventory.localhost";
     private readonly WebView2 webView = new WebView2 { Dock = DockStyle.Fill };
     private readonly string legacyDatabase = ReadLegacyDatabase();
 
@@ -99,18 +101,21 @@ internal sealed class InventoryWindow : Form
                 string value;
                 try { value = message.TryGetWebMessageAsString(); }
                 catch (ArgumentException) { return; }
-                if (!value.StartsWith("lcsc.open:", StringComparison.Ordinal) || value.Length > 220) return;
-                string query = value.Substring("lcsc.open:".Length).Trim();
+                if (String.IsNullOrEmpty(value) || !value.StartsWith("lcsc.open:", StringComparison.Ordinal) || value.Length > 230) return;
+                string[] command = value.Split(new[] { ':' }, 3);
+                int capacity;
+                if (command.Length != 3 || !Int32.TryParse(command[1], out capacity) || capacity < 1 || capacity > 250) return;
+                string query = command[2].Trim();
                 string start = System.Text.RegularExpressions.Regex.IsMatch(query, "^C[0-9]{1,20}$")
                     ? "https://www.lcsc.com/product-detail/" + query + ".html"
                     : query.Length == 0 ? "https://www.szlcsc.com/" : "https://so.szlcsc.com/global.html?k=" + Uri.EscapeDataString(query);
                 BeginInvoke((Action)(() =>
                 {
                     if (IsDisposed) return;
-                    using (var store = new MarketplaceWindow(start))
+                    using (var store = new MarketplaceWindow(start, capacity, environment))
                     {
                         if (store.ShowDialog(this) == DialogResult.OK && !IsDisposed)
-                            core.PostWebMessageAsString("lcsc.copy:" + store.ProductText);
+                            core.PostWebMessageAsString("lcsc.batch:" + store.ProductsJson);
                     }
                 }));
             };
@@ -181,36 +186,37 @@ internal sealed class InventoryWindow : Form
 
 internal sealed class MarketplaceWindow : Form
 {
-    private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
-    private readonly Label status = new Label { AutoSize = true, Padding = new Padding(6, 8, 4, 4) };
-    public string ProductText { get; private set; }
+    private const int ClipboardUpdate = 0x031D;
+    private const string QueueSubmit = "lcsc.queue.submit:";
 
-    public MarketplaceWindow(string start)
+    [DllImport("user32.dll")]
+    private static extern bool AddClipboardFormatListener(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern bool RemoveClipboardFormatListener(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
+    private readonly WebView2 queue = new WebView2 { Dock = DockStyle.Fill, Margin = new Padding(0) };
+    private readonly Label status = new Label { AutoSize = true, Padding = new Padding(6, 8, 4, 4) };
+    private readonly Queue<string> waitingCopies = new Queue<string>();
+    private bool listening;
+    private bool queueReady;
+    private bool hasItems;
+    private uint clipboardSequence;
+    public string ProductsJson { get; private set; }
+
+    public MarketplaceWindow(string start, int capacity, CoreWebView2Environment appEnvironment)
     {
         Text = "立创商城 · 选料";
-        ClientSize = new Size(1040, 750);
-        MinimumSize = new Size(680, 490);
+        ClientSize = new Size(1250, 760);
+        MinimumSize = new Size(720, 490);
         StartPosition = FormStartPosition.CenterParent;
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(6), WrapContents = true };
-        var add = new Button { Text = "带回已复制的商品", AutoSize = true };
-        add.Click += (sender, args) =>
-        {
-            try
-            {
-                string product = Clipboard.GetText().Trim();
-                if (product.Length == 0 || product.Length > 2000)
-                {
-                    status.Text = "请先在商品页复制一份商品资料（最多 2000 字）。";
-                    return;
-                }
-                ProductText = product;
-                DialogResult = DialogResult.OK;
-            }
-            catch (System.Runtime.InteropServices.ExternalException)
-            {
-                status.Text = "剪贴板暂不可用，请稍后重试。";
-            }
-        };
+        var add = new Button { Text = "补录剪贴板", AutoSize = true };
+        add.Click += async (sender, args) => await CaptureClipboard(GetClipboardSequenceNumber(), true);
         var external = new Button { Text = "在浏览器打开", AutoSize = true };
         external.Click += (sender, args) =>
         {
@@ -224,9 +230,22 @@ internal sealed class MarketplaceWindow : Form
         toolbar.Controls.Add(add);
         toolbar.Controls.Add(external);
         toolbar.Controls.Add(status);
-        Controls.Add(browser);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 360));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(browser, 0, 0);
+        layout.Controls.Add(queue, 1, 0);
+        Controls.Add(layout);
         Controls.Add(toolbar);
-        status.Text = "在商品页复制信息后，用左侧按钮带回入库。";
+        status.Text = "复制详情后自动加入右侧列表。";
+        Shown += async (sender, args) =>
+        {
+            clipboardSequence = GetClipboardSequenceNumber();
+            listening = AddClipboardFormatListener(Handle);
+            if (!listening) status.Text = "自动记录暂不可用，可以点「补录剪贴板」。";
+            await InitializeQueue(capacity, appEnvironment);
+        };
         Shown += async (sender, args) =>
         {
             try
@@ -267,6 +286,105 @@ internal sealed class MarketplaceWindow : Form
                 if (!IsDisposed) status.Text = "商城窗口暂不可用，可在系统浏览器打开。";
             }
         };
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == ClipboardUpdate && listening && GetForegroundWindow() == Handle)
+        {
+            uint sequence = GetClipboardSequenceNumber();
+            if (sequence != clipboardSequence)
+            {
+                clipboardSequence = sequence;
+                var capture = CaptureClipboard(sequence, false);
+            }
+        }
+        base.WndProc(ref message);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs args)
+    {
+        if (listening) RemoveClipboardFormatListener(Handle);
+        listening = false;
+        base.OnHandleDestroyed(args);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs args)
+    {
+        if (hasItems && ProductsJson == null && args.CloseReason == CloseReason.UserClosing)
+        {
+            args.Cancel = MessageBox.Show(this, "列表里还有商品。关闭窗口将放弃这批选料，确定关闭吗？",
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
+        }
+        base.OnFormClosing(args);
+    }
+
+    private async Task CaptureClipboard(uint sequence, bool manual)
+    {
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (IsDisposed || !IsHandleCreated || GetClipboardSequenceNumber() != sequence ||
+                (!manual && GetForegroundWindow() != Handle)) return;
+            string product = null;
+            try { product = Clipboard.GetText(TextDataFormat.UnicodeText).Trim(); }
+            catch (ExternalException) { }
+            if (product == null)
+            {
+                await Task.Delay(60);
+                continue;
+            }
+            if (product.Length == 0 || product.Length > 2000)
+            {
+                if (manual) status.Text = "请先复制一份商品的详情文字。";
+                return;
+            }
+            string message = (manual ? "lcsc.paste:" : "lcsc.copy:") + product;
+            if (queueReady) queue.CoreWebView2.PostWebMessageAsString(message);
+            else if (waitingCopies.Count < 250) waitingCopies.Enqueue(message);
+            return;
+        }
+        if (manual && !IsDisposed) status.Text = "剪贴板暂不可用，请重试。";
+    }
+
+    private async Task InitializeQueue(int capacity, CoreWebView2Environment environment)
+    {
+        try
+        {
+            await queue.EnsureCoreWebView2Async(environment);
+            if (IsDisposed) return;
+            var core = queue.CoreWebView2;
+            string address = "https://" + InventoryWindow.AppHost + "/index.html?lcsc-queue=" + capacity;
+            core.SetVirtualHostNameToFolderMapping(InventoryWindow.AppHost,
+                Path.Combine(AppContext.BaseDirectory, "wwwroot"), CoreWebView2HostResourceAccessKind.Deny);
+            core.Settings.AreHostObjectsAllowed = false;
+            core.NavigationStarting += (s, e) => e.Cancel = e.Uri != address;
+            core.NewWindowRequested += (s, e) => e.Handled = true;
+            core.WebMessageReceived += (s, message) =>
+            {
+                if (message.Source != address) return;
+                string value;
+                try { value = message.TryGetWebMessageAsString(); }
+                catch (ArgumentException) { return; }
+                if (value == "lcsc.queue.ready")
+                {
+                    queueReady = true;
+                    while (waitingCopies.Count > 0) core.PostWebMessageAsString(waitingCopies.Dequeue());
+                }
+                else if (value == "lcsc.queue.dirty") hasItems = true;
+                else if (value == "lcsc.queue.empty") hasItems = false;
+                else if (hasItems && !String.IsNullOrEmpty(value) && value.Length < 4000000 &&
+                    value.StartsWith(QueueSubmit, StringComparison.Ordinal))
+                {
+                    ProductsJson = value.Substring(QueueSubmit.Length);
+                    BeginInvoke((Action)(() => DialogResult = DialogResult.OK));
+                }
+            };
+            core.Navigate(address);
+        }
+        catch (Exception)
+        {
+            if (!IsDisposed) status.Text = "待入库列表暂未打开，请关闭商城窗口后重试。";
+        }
     }
 
     private static bool IsMarketplace(Uri target)

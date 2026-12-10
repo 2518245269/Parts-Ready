@@ -191,7 +191,7 @@ try {
         Check-Text '24 件'
         Check-Text '原始流水'
         Click '检查更新'
-        Check-Text '当前版本 0.3.2'
+        Check-Text '当前版本 0.3.3'
         Fill '更新源地址' 'http://updates.example.test/windows.json'
         Click '检查新版本'
         Check-Text '更新源须使用 HTTPS'
@@ -272,32 +272,48 @@ $null = Request "$route/stock-movements" 'POST' @{
         Click '立创商城选料'
         Click '在软件内打开立创商城'
         $marketDialog = Find-Element { $_.Current.Name -eq '立创商城 · 选料' -and $_.Current.ProcessId -eq $process.Id } '立创商城窗口' $automation::RootElement
-        $null = Find-Element { $_.Current.Name -eq '带回已复制的商品' } '商城带回按钮' $marketDialog
-        $marketDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
-        $copied = @('名称：1x2P 间距:2.54mm 方针 直插', '型号：B-2100S02P-A110', '品牌：Ckmtw(灿科盟)', '封装：插件,P=2.54mm', '编号：C124375')
-        Fill '粘贴立创商品信息' ($copied -join [Environment]::NewLine)
-        Click '识别商品信息'
-        Check-Text 'B-2100S02P-A110'
-        Click '加入入库草稿'
+        $mainWindow = $script:Window
+        $script:Window = $marketDialog
+        Check-Text '待入库商品'
+        $oldClipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
+        try {
+            $one = @('名称：1x2P 间距:2.54mm 方针 直插', '型号：B-2100S02P-A110', '品牌：Ckmtw(灿科盟)', '封装：插件,P=2.54mm', '编号：C124375')
+            $two = @('名称：1x3P 间距:2.54mm 方针 直插', '型号：B-2100S03P-A110', '品牌：Ckmtw(灿科盟)', '封装：插件,P=2.54mm', '编号：C124376')
+            [System.Windows.Forms.Clipboard]::SetText(($one -join [Environment]::NewLine))
+            Check-Text '1 种 · 1 件'
+            Fill '实收件数 B-2100S02P-A110' '4'
+            [System.Windows.Forms.Clipboard]::SetText(($two -join [Environment]::NewLine))
+            Check-Text 'B-2100S03P-A110'
+            Fill '实收件数 B-2100S03P-A110' '7'
+            [System.Windows.Forms.Clipboard]::SetText(($one -join [Environment]::NewLine))
+            Check-Text '商品已在列表中，保留原数量'
+            Check-Text '2 种 · 11 件'
+            Click '整批带回入库'
+        } finally {
+            $script:Window = $mainWindow
+            if ($oldClipboard) { [System.Windows.Forms.Clipboard]::SetDataObject($oldClipboard, $true) }
+            else { [System.Windows.Forms.Clipboard]::Clear() }
+        }
         Check-Text '疑似新件'
         Click '拟新建元件'
-        Click '增加一件'
+        Click '拟新建元件'
         Click '更新预览'
-        Click '确认这 1 种、1 件'
-        Check-Text '已入库 1 件'
+        Click '确认这 2 种、11 件'
+        Check-Text '已入库 11 件'
         $verified = (Request "$route/components?q=C124375").items[0]
-        if ($verified.model -ne 'B-2100S02P-A110' -or $verified.quantity -ne 1) {
-            throw 'Expected the copied manufacturer part to be stocked once'
+        $second = (Request "$route/components?q=C124376").items[0]
+        if ($verified.model -ne 'B-2100S02P-A110' -or $verified.quantity -ne 4 -or $second.quantity -ne 7) {
+            throw 'Expected both copied manufacturer parts to retain their quantities'
         }
-        Write-Output 'Windows LCSC acceptance passed: paste, draft and stock confirmation'
+        Write-Output 'Windows LCSC acceptance passed: two clipboard copies, deduplication, quantity edits and 4 + 7 stock confirmation'
     }
     Write-Output 'Windows UI acceptance passed: login, batch 25 from 12 to 37, pending lines, marketplace link, live single arrival +2 and BOM issue -5'
 } catch {
     if ($script:Window) {
         $script:Window.FindAll($tree::Descendants, $condition) |
             ForEach-Object { try { "$($_.Current.Name) $($_.Current.ControlType.ProgrammaticName)" } catch {} } |
-            Where-Object { $_ -match '窗口|文件名|打开|BOM|入库|库存|领料|余额|status' } |
-            Select-Object -First 35 | Write-Output
+            Where-Object { $_ -match '窗口|文件名|打开|BOM|入库|库存|领料|余额|status|仓库|登录|地址|剪贴板' } |
+            Select-Object -First 45 | Write-Output
     }
     throw
 } finally {
