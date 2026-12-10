@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import LcscPanel from './LcscPanel.vue'
 import type { LcscProduct } from './lcscProduct'
-import { clearPosted, readQueue, updateQueue } from './lcscQueue'
+import { clearPosted, editQueueQuantity, queueKey, readQueue, settleDraftQuantities, updateQueue, validQuantity } from './lcscQueue'
 
 type Request = <T>(path: string, method?: string, payload?: unknown) => Promise<T>
 type Location = { id: number; name: string }
@@ -64,6 +64,7 @@ const receipt = ref<Receipt>()
 const live = ref<{ items: Candidate[]; count: number }>({ items: [], count: 0 })
 const previewPayload = ref('')
 const synced = ref('')
+const marketSignal = ref(0)
 const localSaved = ref(false)
 const storageError = ref('')
 const conflict = ref<Draft>()
@@ -194,6 +195,40 @@ function applyReceipt(updated: Draft) {
     .flatMap(row => row.market_entry ? [row.market_entry] : []))
 }
 
+function pendingQuantityEdits() {
+  const current = draft.value
+  const ids = new Set(pendingRows.value.map(row => row.market_entry).filter(Boolean))
+  return readQueue(props.workspaceKey).filter(item => item.draftId === current?.id && ids.has(item.id) && item.quantityEdit)
+}
+
+function readMarketQuantities() {
+  const pending = new Map(pendingQuantityEdits().map(item => [item.id, item.quantity]))
+  let changed = false
+  for (const row of pendingRows.value) {
+    const quantity = row.market_entry ? pending.get(row.market_entry) : undefined
+    if (validQuantity(quantity) && row.quantity !== quantity) {
+      row.quantity = quantity
+      changed = true
+    }
+  }
+  return changed
+}
+
+function settleMarketQuantities(sent?: Map<string, string>) {
+  const current = draft.value
+  if (!current || current.state !== 'open') return
+  const items = readQueue(props.workspaceKey)
+  const next = settleDraftQuantities(items, current.id, pendingRows.value, sent)
+  if (next !== items) updateQueue(props.workspaceKey, rows => settleDraftQuantities(rows, current.id, pendingRows.value, sent))
+  readMarketQuantities()
+}
+
+function onMarketStorage(event: StorageEvent) {
+  if (event.key !== queueKey(props.workspaceKey) || !editableDraft.value || conflict.value) return
+  readMarketQuantities()
+  marketSignal.value++
+}
+
 async function refreshMarket() {
   const entries = readQueue(props.workspaceKey).map(item => item.id)
   if (!entries.length) return
@@ -240,6 +275,8 @@ function start() {
   adjusting = false
 }
 
+onMounted(() => window.addEventListener('storage', onMarketStorage))
+onUnmounted(() => window.removeEventListener('storage', onMarketStorage))
 onMounted(() => run(async () => {
   const active = props.editable ? localStorage.getItem(activeKey) : null
   const [stock] = await Promise.allSettled([
@@ -258,7 +295,7 @@ onMounted(() => run(async () => {
   }
 }))
 
-function applyDraft(updated: Draft) {
+function applyDraft(updated: Draft, sent?: Map<string, string>) {
   adjusting = true
   draft.value = updated
   rows.value = updated.rows.map(row => ({
@@ -280,7 +317,10 @@ function applyDraft(updated: Draft) {
         paste.value = ''
       }
     }
-  } else checkpoint()
+  } else {
+    settleMarketQuantities(sent)
+    checkpoint()
+  }
 }
 
 async function restoreDraft(target: string) {
@@ -307,6 +347,7 @@ async function restoreDraft(target: string) {
   try { remote = await props.request<Draft>(`${base}/${target}`) }
   catch (failure) {
     if (!local) throw failure
+    settleMarketQuantities()
     return
   }
   applyReceipt(remote)
@@ -322,8 +363,14 @@ async function restoreDraft(target: string) {
       conflict.value = remote
     } else applyDraft(remote)
   } else if (remote.version > local.draft.version) {
-    conflict.value = remote
+    const marketEdits = new Set(pendingQuantityEdits().map(item => item.id))
+    const withoutMarket = (input: Row[]) => input.map(row =>
+      row.market_entry && marketEdits.has(row.market_entry) ? { ...row, quantity: '' as const } : row)
+    if (remote.version === local.draft.version + 1 && sameRows(withoutMarket(remote.rows), withoutMarket(local.rows))) {
+      applyDraft(remote)
+    } else conflict.value = remote
   }
+  if (!conflict.value) settleMarketQuantities()
 }
 
 function sameRows(left: Row[], right: Row[]) {
@@ -431,9 +478,12 @@ const marketCapacity = computed(() => 250 - rows.value.length + pendingRows.valu
 function addProducts(items: { product: LcscProduct; quantity: number | ''; id?: string }[]) {
   const current = draft.value
   if (!current || conflict.value) return
-  const assignments = new Map(readQueue(props.workspaceKey).map(item => [item.id, item.draftId]))
-  const accepted = items.filter(item => !item.id || (assignments.has(item.id) &&
-    (!assignments.get(item.id) || assignments.get(item.id) === current.id)))
+  const queue = new Map(readQueue(props.workspaceKey).map(item => [item.id, item]))
+  const accepted = items.flatMap(item => {
+    if (!item.id) return [item]
+    const latest = queue.get(item.id)
+    return latest && (!latest.draftId || latest.draftId === current.id) ? [latest] : []
+  })
   const newCount = accepted.filter(item => !item.id || !pendingRows.value.some(row => row.market_entry === item.id)).length
   if (newCount > marketCapacity.value) {
     error.value = '草稿最多 250 行，请减少选料数量或另开草稿'
@@ -478,8 +528,30 @@ function editDescription(row: Row) {
   row.component = ''
 }
 
+function setQuantity(row: Row, value: number | '') {
+  if (row.market_entry && !validQuantity(value)) return
+  if (row.quantity === value) return
+  if (row.market_entry && validQuantity(value) && draft.value) {
+    try {
+      const id = draft.value.id
+      const entry = row.market_entry
+      updateQueue(props.workspaceKey, items => editQueueQuantity(items, entry, value, id))
+    } catch {
+      storageError.value = '无法保存选料件数，请检查本机存储空间。'
+      return
+    }
+  }
+  row.quantity = value
+}
+
+function editQuantity(row: Row, event: Event, complete = false) {
+  const input = event.target as HTMLInputElement
+  setQuantity(row, input.value === '' ? '' : input.valueAsNumber)
+  if (complete && row.market_entry) input.value = String(row.quantity)
+}
+
 function shiftQuantity(row: Row, change: number) {
-  row.quantity = Math.max(0, Math.min(2147483647, Number(row.quantity) + change)) || ''
+  setQuantity(row, Math.max(row.market_entry ? 1 : 0, Math.min(2147483647, Number(row.quantity) + change)) || '')
 }
 
 async function savePreview(makePreview = true) {
@@ -490,12 +562,14 @@ async function savePreview(makePreview = true) {
   }
   if (!draft.value) draft.value = { id: crypto.randomUUID(), version: 0, state: 'open', rows: [], completed: {} }
   const current = draft.value
+  readMarketQuantities()
+  const sent = new Map(pendingQuantityEdits().map(item => [item.id, item.quantityEdit!]))
   const saved = await props.request<SavedPreview>(`${base}/${current.id}`, 'POST', {
     version: current.version, rows: JSON.parse(payload.value), preview: makePreview,
   })
-  applyDraft(saved.draft)
+  applyDraft(saved.draft, sent)
   preview.value = saved.preview || undefined
-  previewPayload.value = saved.preview ? payload.value : ''
+  previewPayload.value = saved.preview ? synced.value : ''
 }
 
 async function saveToDraft() {
@@ -523,12 +597,14 @@ watch(liveQuery, (query, _, onCleanup) => {
 })
 
 watch([payload, paste, mode, defaultLocation], checkpoint, { flush: 'sync' })
-watch([payload, busy, conflict], (_, __, onCleanup) => {
-  if (busy.value || conflict.value || !editableDraft.value || payload.value === synced.value ||
-    payload.value === attempted || (!draft.value?.version && !rows.value.some(rowHasContent)) || pendingRows.value.some(row =>
+watch([payload, busy, conflict, marketSignal], (_, __, onCleanup) => {
+  const pending = pendingQuantityEdits()
+  const signature = JSON.stringify([payload.value, pending.map(item => item.quantityEdit)])
+  if (busy.value || conflict.value || !editableDraft.value || (payload.value === synced.value && !pending.length) ||
+    signature === attempted || (!draft.value?.version && !rows.value.some(rowHasContent)) || pendingRows.value.some(row =>
       !/^(?:C\d+)?$/i.test(row.catalog_code) || (row.new_part && !row.new_part.name))) return
   const timer = window.setTimeout(() => {
-    attempted = payload.value
+    attempted = signature
     void run(() => savePreview(Boolean(preview.value)))
   }, 750)
   onCleanup(() => window.clearTimeout(timer))
@@ -544,6 +620,11 @@ async function showReceipt(number: string) {
 }
 
 async function confirm() {
+  if (readMarketQuantities()) {
+    await savePreview()
+    notice.value = '件数已更新，请按新的预览确认'
+    return
+  }
   const current = draft.value
   const plan = preview.value
   if (!current || !plan?.groups.length || !fresh.value) return
@@ -651,7 +732,8 @@ function removeRow(row: Row) {
                 <label>实收件数
                   <span class="quantity-step">
                     <button v-if="mode === 'single'" type="button" class="secondary" aria-label="减少一件" @click="shiftQuantity(row, -1)">−</button>
-                    <input v-model.number="row.quantity" type="number" min="1" max="2147483647" step="1" />
+                    <input :value="row.quantity" :aria-label="row.market_entry ? `草稿实收件数 ${row.product?.model || row.description}` : undefined"
+                      type="number" min="1" max="2147483647" step="1" @input="editQuantity(row, $event)" @change="editQuantity(row, $event, true)" />
                     <button v-if="mode === 'single'" type="button" class="secondary" aria-label="增加一件" @click="shiftQuantity(row, 1)">＋</button>
                   </span>
                 </label>

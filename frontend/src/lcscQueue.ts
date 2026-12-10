@@ -1,7 +1,8 @@
 import { readLcscProduct } from './lcscProduct.ts'
 import type { LcscProduct } from './lcscProduct.ts'
 
-export type QueueItem = { product: LcscProduct; quantity: number; key: string; id: string; draftId?: string }
+export type QueueItem = { product: LcscProduct; quantity: number; key: string; id: string; draftId?: string; quantityEdit?: string }
+type DraftQuantity = { market_entry?: string | null; quantity: unknown }
 const maximumQuantity = 2147483647
 const keyText = (text: string) => text.normalize('NFKC').trim().toLowerCase()
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -21,6 +22,32 @@ export function updateQueue(scope: string, edit: (items: QueueItem[]) => QueueIt
   const result = edit(readQueue(scope))
   localStorage.setItem(queueKey(scope), JSON.stringify(result))
   return result
+}
+
+export function editQueueQuantity(items: QueueItem[], id: string, quantity: number, expectedDraft?: string) {
+  return items.map(item => {
+    if (item.id !== id || item.quantity === quantity || (expectedDraft && item.draftId !== expectedDraft)) return item
+    return { ...item, quantity, quantityEdit: item.draftId ? crypto.randomUUID() : undefined }
+  })
+}
+
+export function settleDraftQuantities(items: QueueItem[], draftId: string, rows: DraftQuantity[], sent = new Map<string, string>()) {
+  const quantities = new Map(rows.map(row => [row.market_entry, row.quantity]))
+  let changed = false
+  const next = items.map(item => {
+    if (item.draftId !== draftId) return item
+    const quantity = quantities.get(item.id)
+    if (!validQuantity(quantity)) return item
+    if (item.quantityEdit) {
+      if (sent.get(item.id) !== item.quantityEdit || item.quantity !== quantity) return item
+      changed = true
+      return { ...item, quantityEdit: undefined }
+    }
+    if (item.quantity === quantity) return item
+    changed = true
+    return { ...item, quantity }
+  })
+  return changed ? next : items
 }
 
 export function clearPosted(scope: string, ids: string[]) {

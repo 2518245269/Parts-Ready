@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { collectProduct, queueKey, readQueue, updateQueue, validQuantity } from './lcscQueue'
+import { collectProduct, editQueueQuantity, queueKey, readQueue, updateQueue, validQuantity } from './lcscQueue'
 import type { QueueItem } from './lcscQueue'
 
 type DesktopBridge = EventTarget & { postMessage(message: string): void }
@@ -62,7 +62,7 @@ function editQuantity(item: QueueItem, event: Event, commit = false) {
   }
   const quantity = field.valueAsNumber
   if (item.quantity === quantity) return
-  if (save(rows => rows.map(row => row.id === item.id ? { ...row, quantity } : row))) error.value = ''
+  if (save(rows => editQueueQuantity(rows, item.id, quantity, item.draftId))) error.value = ''
 }
 
 function remove(item: QueueItem) {
@@ -112,7 +112,7 @@ onUnmounted(() => {
       <li v-for="item in items" :id="active === item.key ? 'last-copied-product' : undefined" :key="item.key">
         <strong>{{ item.product.name || item.product.model }}</strong>
         <small>{{ [item.product.model, item.product.manufacturer, item.product.footprint, item.product.catalog_code].filter(Boolean).join(' · ') }}</small>
-        <small v-if="item.draftId">{{ item.draftId === draftId ? '已在本草稿 · 修改件数后可再次带回' : '已在其他草稿' }}</small>
+        <small v-if="item.draftId">{{ item.draftId === draftId ? '已在本草稿 · 数量自动同步' : '已在其他草稿' }}</small>
         <div class="stock-search">
           <label>实收件数<input :disabled="Boolean(item.draftId && item.draftId !== draftId)" :aria-label="`实收件数 ${item.product.model}`" type="number" min="1" max="2147483647" step="1" :value="item.quantity" @input="editQuantity(item, $event)" @change="editQuantity(item, $event, true)" /></label>
           <button v-if="!item.draftId" type="button" class="secondary" :aria-label="`移除 ${item.product.model}`" @click="remove(item)">移除</button>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { collectProduct, decodeQueue, validQuantity } from '../frontend/src/lcscQueue.ts'
+import { collectProduct, decodeQueue, editQueueQuantity, settleDraftQuantities, validQuantity } from '../frontend/src/lcscQueue.ts'
 
 const product = (model, code) => `名称：方针\n型号：${model}\n品牌：Ckmtw\n封装：插件,P=2.54mm\n编号：${code}`
 const twoPin = product('B-2100S02P-A110', 'C124375')
@@ -22,4 +22,16 @@ const twoId = next.items[1].id
 const sent = decodeQueue(JSON.stringify([{ raw: twoPin, quantity: 4, id: oneId }, { raw: threePin, quantity: 7, id: twoId }]), 2)
 assert.deepEqual(sent.map(item => item.quantity), [4, 7])
 assert.throws(() => decodeQueue(JSON.stringify([{ raw: twoPin, quantity: 4, id: oneId }, { raw: twoPin, quantity: 7, id: twoId }]), 2), /重复/)
+const linked = sent.map(item => ({ ...item, draftId: 'current' }))
+const fromSidebar = editQueueQuantity(linked, oneId, 6, 'current')
+assert.equal(fromSidebar[0].quantity, 6)
+const sentSix = new Map([[oneId, fromSidebar[0].quantityEdit]])
+const laterEdit = editQueueQuantity(fromSidebar, oneId, 8, 'current')
+assert.equal(settleDraftQuantities(laterEdit, 'current', [{ market_entry: oneId, quantity: 6 }], sentSix), laterEdit)
+assert.equal(laterEdit[0].quantity, 8)
+assert.equal(editQueueQuantity(laterEdit, oneId, 10, 'another')[0].quantity, 8)
+const saved = settleDraftQuantities(laterEdit, 'current', [{ market_entry: oneId, quantity: 8 }],
+  new Map([[oneId, laterEdit[0].quantityEdit]]))
+assert.equal(saved[0].quantityEdit, undefined)
+assert.equal(settleDraftQuantities(saved, 'current', [{ market_entry: oneId, quantity: 9 }])[0].quantity, 9)
 console.log('LCSC queue passed: multi-product, quantity, deduplication, conflict and batch transport')

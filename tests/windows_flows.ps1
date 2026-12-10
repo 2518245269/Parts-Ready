@@ -191,7 +191,7 @@ try {
         Check-Text '24 件'
         Check-Text '原始流水'
         Click '检查更新'
-        Check-Text '当前版本 0.3.4'
+        Check-Text '当前版本 0.3.5'
         Fill '更新源地址' 'http://updates.example.test/windows.json'
         Click '检查新版本'
         Check-Text '更新源须使用 HTTPS'
@@ -312,12 +312,24 @@ $null = Request "$route/stock-movements" 'POST' @{
         $script:Window = $marketDialog
         Check-Text '2 种 · 11 件'
         Check-Text '已在本草稿'
+        Fill '实收件数 B-2100S02P-A110' '6'
+        Check-Text '2 种 · 13 件'
         $marketDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
         $script:Window = $mainWindow
         Click '拟新建元件'
         Click '更新预览'
-        Click '确认这 1 种、4 件'
-        Check-Text '已入库 4 件'
+        Check-Text '确认这 1 种、6 件'
+        Fill '草稿实收件数 B-2100S02P-A110' '5'
+        Click '在软件内打开立创商城'
+        $marketDialog = Find-Element { $_.Current.Name -eq '立创商城 · 选料' -and $_.Current.ProcessId -eq $process.Id } '数量同步的商城列表' $automation::RootElement
+        $script:Window = $marketDialog
+        Check-Text '2 种 · 12 件'
+        Fill '实收件数 B-2100S02P-A110' '8'
+        Check-Text '2 种 · 15 件'
+        $marketDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        $script:Window = $mainWindow
+        Click '确认这 1 种、8 件'
+        Check-Text '已入库 8 件'
         $null = $process.CloseMainWindow()
         if (!$process.WaitForExit(7000)) { throw 'Could not restart the desktop client' }
         $process = Start-Process -FilePath $clientPath -PassThru -WindowStyle Normal
@@ -342,7 +354,7 @@ $null = Request "$route/stock-movements" 'POST' @{
         Check-Text '已入库 7 件'
         $verified = (Request "$route/components?q=C124375").items[0]
         $second = (Request "$route/components?q=C124376").items[0]
-        if ($verified.model -ne 'B-2100S02P-A110' -or $verified.quantity -ne 4 -or $second.quantity -ne 7) {
+        if ($verified.model -ne 'B-2100S02P-A110' -or $verified.quantity -ne 8 -or $second.quantity -ne 7) {
             throw 'Expected both copied manufacturer parts to retain their quantities'
         }
         Click '新草稿'
@@ -360,7 +372,7 @@ $null = Request "$route/stock-movements" 'POST' @{
         Click '导入并匹配'
         Check-Text '确认这 1 种、9 件'
         Check-Balance 34
-        Write-Output 'Windows draft acceptance passed: saved marketplace list, restart resume, partial receipt cleanup, and 4 + 7 stock confirmation'
+        Write-Output 'Windows draft acceptance passed: sidebar 6, draft 5, sidebar 8, latest stock 8 + 7, restart resume and partial receipt cleanup'
         Write-Output 'Windows local-only draft acceptance passed: unprocessed clipboard text restored after close and restart'
     }
     Write-Output 'Windows UI acceptance passed: login, batch 25 from 12 to 37, pending lines, marketplace link, live single arrival +2 and BOM issue -5'
