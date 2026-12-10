@@ -1,9 +1,34 @@
 import { readLcscProduct } from './lcscProduct.ts'
 import type { LcscProduct } from './lcscProduct.ts'
 
-export type QueueItem = { product: LcscProduct; quantity: number; key: string }
+export type QueueItem = { product: LcscProduct; quantity: number; key: string; id: string; draftId?: string }
 const maximumQuantity = 2147483647
 const keyText = (text: string) => text.normalize('NFKC').trim().toLowerCase()
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function queueKey(scope: string) { return `inventory.market-queue:${scope}` }
+
+export function readQueue(scope: string): QueueItem[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem(queueKey(scope)) || '[]')
+    return Array.isArray(stored) ? stored : []
+  } catch {
+    return []
+  }
+}
+
+export function updateQueue(scope: string, edit: (items: QueueItem[]) => QueueItem[]) {
+  const result = edit(readQueue(scope))
+  localStorage.setItem(queueKey(scope), JSON.stringify(result))
+  return result
+}
+
+export function clearPosted(scope: string, ids: string[]) {
+  if (ids.length) {
+    const claimed = new Set(ids)
+    updateQueue(scope, items => items.filter(item => !claimed.has(item.id)))
+  }
+}
 
 export function collectProduct(items: QueueItem[], raw: string, limit: number) {
   const product = readLcscProduct(raw)
@@ -24,7 +49,7 @@ export function collectProduct(items: QueueItem[], raw: string, limit: number) {
     return { items, key: existing.key, duplicate: true }
   }
   if (items.length >= limit) throw new Error(`当前草稿最多还能放入 ${limit} 种商品，请先移除一项或带回草稿`)
-  return { items: [...items, { product, quantity: 1, key }], key, duplicate: false }
+  return { items: [...items, { product, quantity: 1, key, id: crypto.randomUUID() }], key, duplicate: false }
 }
 
 export function validQuantity(value: unknown): value is number {
@@ -36,11 +61,14 @@ export function decodeQueue(payload: string, limit: number): QueueItem[] {
   if (!Array.isArray(data) || data.length === 0 || data.length > limit) throw new Error('选料列表超出草稿可用行数')
   let items: QueueItem[] = []
   for (const entry of data) {
-    if (!entry || typeof entry.raw !== 'string' || !validQuantity(entry.quantity)) throw new Error('请核对选料列表的商品及数量')
+    if (!entry || typeof entry.raw !== 'string' || !validQuantity(entry.quantity) ||
+      typeof entry.id !== 'string' || !uuid.test(entry.id) || items.some(item => item.id === entry.id)) {
+      throw new Error('请核对选料列表的商品及数量')
+    }
     const result = collectProduct(items, entry.raw, limit)
     if (result.duplicate) throw new Error('选料列表中出现重复商品')
     items = result.items
-    items[items.length - 1].quantity = entry.quantity
+    Object.assign(items[items.length - 1], { quantity: entry.quantity, id: entry.id })
   }
   return items
 }

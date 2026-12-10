@@ -26,18 +26,26 @@ def main():
     assert initial["preview"]["lines"][0]["status"] == "suspected"
     assert initial["preview"]["total"] == 0
     assert call(path + "/components", token=owner)["items"] == []
-    _, new = preview({**source, "new_part": {key: product[key] for key in ("name", "model", "manufacturer", "footprint")}},
+    market_entry = str(uuid4())
+    retry_entry = str(uuid4())
+    _, new = preview({**source, "market_entry": market_entry,
+                      "new_part": {key: product[key] for key in ("name", "model", "manufacturer", "footprint")}},
                      endpoint, 1)
     assert new["preview"]["lines"][0]["status"] == "ready_new"
+    status = path + "/intake-drafts/market-status"
+    assert call(status, 200, owner, "POST", {"entries": [market_entry, retry_entry]}) == []
     call(endpoint + "/confirm", 200, owner, "POST", {
         "version": new["draft"]["version"], "snapshot": new["preview"]["snapshot"], "operation_key": str(uuid4()),
     })
+    assert call(status, 200, owner, "POST", {"entries": [market_entry, retry_entry]}) == [market_entry]
     parts = call(path + "/components?q=C124375", token=owner)["items"]
     assert len(parts) == 1 and parts[0]["quantity"] == 6 and parts[0]["catalog_url"] == url
     assert parts[0]["model"] == product["model"] and parts[0]["footprint"] == product["footprint"]
     _, existing = preview({**source, "product": {**product, "footprint": "Through Hole,P=2.54mm", "manufacturer": "Ckmtw"}})
     assert existing["preview"]["lines"][0]["selected"] == parts[0]["id"]
     assert existing["preview"]["groups"][0]["allocations"][0]["after"] == 12
+    _, duplicate = preview({**source, "market_entry": market_entry})
+    assert duplicate["preview"]["total"] == 0 and duplicate["preview"]["lines"][0]["status"] == "deferred"
     _, conflict = preview({**source, "component": parts[0]["id"], "product": {**product, "model": "B-2100S03P-A110"}})
     assert conflict["preview"]["total"] == 0 and conflict["preview"]["lines"][0]["status"] == "choose"
     print("LCSC intake passed: C124375, 6 existing + 6 preview, and conflicting model blocked")

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import LcscPanel from './LcscPanel.vue'
 import type { LcscProduct } from './lcscProduct'
+import { clearPosted, readQueue, updateQueue } from './lcscQueue'
 
 type Request = <T>(path: string, method?: string, payload?: unknown) => Promise<T>
 type Location = { id: number; name: string }
@@ -22,10 +23,13 @@ type Row = {
   location_text: string; catalog_code: string; catalog_url: string; component: number | ''; new_part: NewPart | null
   deferred: boolean
   product?: Omit<LcscProduct, 'catalog_code' | 'catalog_url'> | null
+  market_entry?: string | null
 }
 type Posted = { receipt: string; name: string; component: string; quantity: number; location_name: string }
 type Draft = { id: string; version: number; state: 'open' | 'closed' | 'cancelled'; rows: Row[]; completed: Record<number, Posted> }
-type DraftSummary = Pick<Draft, 'id' | 'version' | 'state'> & { updated: number }
+type DraftSummary = Pick<Draft, 'id' | 'version' | 'state'> & {
+  updated: number; title?: string; row_count?: number; posted_count?: number; local?: boolean
+}
 type ResultLine = {
   line: number; status: string; selected?: number; candidates?: Candidate[]; candidate_count?: number
   existing?: (Part & { archived: number })[]; message?: string
@@ -36,17 +40,20 @@ type Group = {
     lines: { line: number; quantity: number }[] }[]
 }
 type Preview = { groups: Group[]; lines: ResultLine[]; total: number; snapshot: string }
-type SavedPreview = { draft: Draft; preview: Preview }
+type SavedPreview = { draft: Draft; preview: Preview | null }
+type LocalDraft = {
+  draft: Draft; rows: Row[]; mode: 'single' | 'batch'; paste: string; location: number | '';
+  synced: string; updated: number; pending: boolean
+}
 type Receipt = { receipt: string; total: number; username: string; allocations: (Group['allocations'][number] & { component: Part; movement: number })[] }
 
-const props = defineProps<{ warehouse: number; warehouseName: string; editable: boolean; initialSku: string; request: Request }>()
+const props = defineProps<{ warehouse: number; warehouseName: string; workspaceKey: string; editable: boolean; initialSku: string; request: Request }>()
 const base = `/warehouses/${props.warehouse}/intake-drafts`
 const locations = ref<Location[]>([])
 const drafts = ref<DraftSummary[]>([])
 const draft = ref<Draft>()
 const rows = ref<Row[]>([])
 const defaultLocation = ref<number | ''>('')
-const chosenDraft = ref('')
 const mode = ref<'single' | 'batch'>('single')
 const paste = ref('')
 const notice = ref('')
@@ -56,16 +63,41 @@ const preview = ref<Preview>()
 const receipt = ref<Receipt>()
 const live = ref<{ items: Candidate[]; count: number }>({ items: [], count: 0 })
 const previewPayload = ref('')
+const synced = ref('')
+const localSaved = ref(false)
+const storageError = ref('')
+const conflict = ref<Draft>()
+const showHistory = ref(false)
+const journalKey = `inventory.intake-drafts:${props.workspaceKey}`
+const activeKey = `${journalKey}:active`
+const journal = ref<Record<string, LocalDraft>>(loadJournal())
+let adjusting = false
+let attempted = ''
 const receiptKeys = new Map<string, string>()
 const editableDraft = computed(() => props.editable && (!draft.value || draft.value.state === 'open'))
-const payload = computed(() => JSON.stringify(rows.value.map(row => ({
+const wireRows = (entries: Row[]) => entries.map(row => ({
   ...row,
   quantity: typeof row.quantity === 'number' && row.quantity > 0 ? row.quantity : null,
   location: row.location || null,
   component: row.component || null,
+  product: row.product || null,
+  market_entry: row.market_entry || null,
   new_part: row.new_part && { ...row.new_part, catalog_code: row.new_part.catalog_code || null },
-}))))
-const fresh = computed(() => preview.value && payload.value === previewPayload.value)
+}))
+const payload = computed(() => JSON.stringify(wireRows(rows.value)))
+const fresh = computed(() => !conflict.value && preview.value && payload.value === previewPayload.value)
+const visibleDrafts = computed(() => {
+  const all = new Map(drafts.value.map(item => [item.id, item]))
+  for (const entry of Object.values(journal.value)) {
+    const id = entry.draft.id
+    all.set(id, { id, version: entry.draft.version, state: 'open', updated: entry.updated / 1000,
+      title: entry.rows.find(row => row.description.trim())?.description || entry.paste.split('\n')[0]?.slice(0, 80),
+      row_count: entry.rows.filter(rowHasContent).length, posted_count: Object.keys(entry.draft.completed).length,
+      local: !all.has(id) || entry.pending || Boolean(entry.paste.trim()) })
+  }
+  return [...all.values()].filter(item => showHistory.value ? item.state === 'closed' : item.state === 'open')
+    .sort((first, second) => second.updated - first.updated)
+})
 const results = computed(() => new Map(preview.value?.lines.map(line => [line.line, line])))
 const pendingRows = computed(() => rows.value.filter(row => !draft.value?.completed[row.line]))
 const ready = new Set(['ready', 'ready_new'])
@@ -98,6 +130,78 @@ function blank(line: number): Row {
     catalog_code: '', catalog_url: '', component: '', new_part: null, deferred: false }
 }
 
+function rowHasContent(row: Row) {
+  return Boolean(row.description || row.raw_quantity || row.quantity || row.catalog_code || row.catalog_url ||
+    row.component || row.new_part || row.product || row.market_entry)
+}
+
+function loadJournal(): Record<string, LocalDraft> {
+  try { return JSON.parse(localStorage.getItem(journalKey) || '{}') ?? {} }
+  catch { return {} }
+}
+
+function storeJournal(entries: Record<string, LocalDraft>) {
+  try {
+    localStorage.setItem(journalKey, JSON.stringify(entries))
+    journal.value = entries
+    storageError.value = ''
+    return true
+  } catch {
+    storageError.value = '无法写入本机草稿，请检查存储空间后再关闭软件。'
+    return false
+  }
+}
+
+function clearJournal(id: string) {
+  const entries = loadJournal()
+  delete entries[id]
+  storeJournal(entries)
+  if (localStorage.getItem(activeKey) === id) localStorage.removeItem(activeKey)
+}
+
+function checkpoint() {
+  const current = draft.value
+  if (adjusting || !props.editable || !current || current.state !== 'open') return
+  if (!rows.value.some(rowHasContent) && !paste.value.trim() && !current.version) {
+    clearJournal(current.id)
+    localSaved.value = false
+    return
+  }
+  const entries = loadJournal()
+  entries[current.id] = JSON.parse(JSON.stringify({
+    draft: { ...current, rows: [] }, rows: rows.value, mode: mode.value, paste: paste.value,
+    location: defaultLocation.value, synced: synced.value, updated: Date.now(), pending: payload.value !== synced.value,
+  }))
+  localSaved.value = storeJournal(entries)
+  if (localSaved.value) localStorage.setItem(activeKey, current.id)
+}
+
+function leaveDraft() {
+  const current = draft.value
+  if (current?.version && current.state === 'open' && payload.value === synced.value && !paste.value.trim()) {
+    clearJournal(current.id)
+  } else checkpoint()
+}
+
+function releaseEntries(id: string, keep: Row[] = []) {
+  const set = new Set(keep.map(row => row.market_entry).filter(Boolean))
+  updateQueue(props.workspaceKey, items => items.map(item =>
+    item.draftId === id && !set.has(item.id) ? { ...item, draftId: undefined } : item))
+}
+
+function applyReceipt(updated: Draft) {
+  clearPosted(props.workspaceKey, updated.rows.filter(row => updated.completed[row.line])
+    .flatMap(row => row.market_entry ? [row.market_entry] : []))
+}
+
+async function refreshMarket() {
+  const entries = readQueue(props.workspaceKey).map(item => item.id)
+  if (!entries.length) return
+  try {
+    clearPosted(props.workspaceKey, await props.request<string[]>(`${base}/market-status`, 'POST', { entries }))
+  } catch { /* Preserve the list until the warehouse can verify receipts. */ }
+}
+
 function marketplace(query: string) {
   return `https://so.szlcsc.com/global.html?k=${encodeURIComponent(query.trim())}`
 }
@@ -121,43 +225,141 @@ async function loadDrafts() {
 }
 
 function start() {
-  draft.value = undefined
-  chosenDraft.value = ''
+  leaveDraft()
+  adjusting = true
+  draft.value = { id: crypto.randomUUID(), version: 0, state: 'open', rows: [], completed: {} }
   rows.value = [blank(1)]
   preview.value = undefined
   previewPayload.value = ''
   receipt.value = undefined
   paste.value = ''
+  synced.value = ''
+  attempted = ''
+  conflict.value = undefined
+  localSaved.value = false
+  adjusting = false
 }
 
 onMounted(() => run(async () => {
-  const [updated] = await Promise.all([
-    props.request<Location[]>(`/warehouses/${props.warehouse}/locations`), loadDrafts(),
+  const active = props.editable ? localStorage.getItem(activeKey) : null
+  const [stock] = await Promise.allSettled([
+    props.request<Location[]>(`/warehouses/${props.warehouse}/locations`), loadDrafts(), refreshMarket(),
   ])
-  locations.value = updated
+  if (stock.status === 'fulfilled') locations.value = stock.value
   if (locations.value.length === 1) defaultLocation.value = locations.value[0].id
-  start()
-  if (props.initialSku) rows.value[0].description = props.initialSku
+  if (active && journal.value[active]) {
+    await restoreDraft(active)
+    notice.value = '已恢复上次的入库草稿'
+  } else start()
+  if (props.initialSku) {
+    const row = pendingRows.value.find(blankProductRow)
+    if (row) row.description = props.initialSku
+    else if (rows.value.length < 250) rows.value.push({ ...blank(nextLine()), description: props.initialSku })
+  }
 }))
 
 function applyDraft(updated: Draft) {
+  adjusting = true
   draft.value = updated
-  chosenDraft.value = updated.id
   rows.value = updated.rows.map(row => ({
     ...row, quantity: row.quantity ?? '', location: row.location ?? '', component: row.component ?? '',
   }))
+  synced.value = payload.value
+  adjusting = false
+  applyReceipt(updated)
+  if (updated.state !== 'open') {
+    clearJournal(updated.id)
+    releaseEntries(updated.id)
+    if (paste.value.trim()) {
+      const next = { id: crypto.randomUUID(), version: 0, state: 'open' as const, rows: [], completed: {} }
+      const entries = loadJournal()
+      entries[next.id] = { draft: next, rows: [blank(1)], mode: 'batch', paste: paste.value, location: defaultLocation.value,
+        synced: '', updated: Date.now(), pending: true }
+      if (storeJournal(entries)) {
+        localStorage.setItem(activeKey, next.id)
+        paste.value = ''
+      }
+    }
+  } else checkpoint()
 }
 
-function openSaved() {
-  const target = chosenDraft.value
-  if (!target) return
-  void run(async () => {
-    applyDraft(await props.request<Draft>(`${base}/${target}`))
+async function restoreDraft(target: string) {
+  leaveDraft()
+  const local = loadJournal()[target]
+  receipt.value = undefined
+  preview.value = undefined
+  previewPayload.value = ''
+  conflict.value = undefined
+  attempted = ''
+  if (local) {
+    adjusting = true
+    draft.value = local.draft
+    rows.value = local.rows
+    mode.value = local.mode
+    paste.value = local.paste
+    defaultLocation.value = local.location
+    synced.value = local.synced
+    localSaved.value = true
+    adjusting = false
+    checkpoint()
+  }
+  let remote: Draft
+  try { remote = await props.request<Draft>(`${base}/${target}`) }
+  catch (failure) {
+    if (!local) throw failure
+    return
+  }
+  applyReceipt(remote)
+  if (!local) {
+    adjusting = true
     mode.value = 'batch'
-    receipt.value = undefined
-    preview.value = undefined
-    if (editableDraft.value) await savePreview()
-  })
+    paste.value = ''
+    adjusting = false
+    applyDraft(remote)
+  } else if (local.synced === payload.value || sameRows(remote.rows, local.rows) || remote.state !== 'open') {
+    // A confirmation that finished before the app closed still owns the posted rows.
+    if (remote.state !== 'open' && local.synced !== payload.value && local.draft.version !== remote.version) {
+      conflict.value = remote
+    } else applyDraft(remote)
+  } else if (remote.version > local.draft.version) {
+    conflict.value = remote
+  }
+}
+
+function sameRows(left: Row[], right: Row[]) {
+  const sort = (_: string, value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value
+  return JSON.stringify(wireRows(left), sort) === JSON.stringify(wireRows(right), sort)
+}
+
+function openSaved(target: string) {
+  void run(() => restoreDraft(target))
+}
+
+function useRemote(copyEdits: boolean) {
+  if (!conflict.value) return
+  const remote = conflict.value
+  const localRows = rows.value.filter(row => !remote.completed[row.line])
+  const originalPaste = paste.value
+  conflict.value = undefined
+  clearJournal(remote.id)
+  if (!copyEdits) {
+    paste.value = ''
+    applyDraft(remote)
+    return
+  }
+  releaseEntries(remote.id, remote.rows)
+  adjusting = true
+  draft.value = { id: crypto.randomUUID(), version: 0, state: 'open', rows: [], completed: {} }
+  rows.value = localRows.map(row => ({
+    ...row, market_entry: remote.rows.some(saved => saved.market_entry && saved.market_entry === row.market_entry) ? null : row.market_entry,
+  }))
+  paste.value = originalPaste
+  mode.value = 'batch'
+  synced.value = ''
+  attempted = ''
+  adjusting = false
+  checkpoint()
 }
 
 function nextLine() {
@@ -165,7 +367,7 @@ function nextLine() {
 }
 
 function changeMode(value: 'single' | 'batch') {
-  if (rows.value.length > 1 && value === 'single') start()
+  if (rows.value.length > 1 && value === 'single') return
   mode.value = value
 }
 
@@ -221,18 +423,29 @@ function prepareNew(row: Row) {
 
 function blankProductRow(item: Row) {
   return !item.description && !item.component && !item.new_part && !item.catalog_code &&
-    !item.catalog_url && !item.product && !item.quantity && !item.raw_quantity
+    !item.catalog_url && !item.product && !item.quantity && !item.raw_quantity && !item.market_entry
 }
 
 const marketCapacity = computed(() => 250 - rows.value.length + pendingRows.value.filter(blankProductRow).length)
 
-function addProducts(items: { product: LcscProduct; quantity: number | '' }[]) {
-  if (items.length > marketCapacity.value) {
+function addProducts(items: { product: LcscProduct; quantity: number | ''; id?: string }[]) {
+  const current = draft.value
+  if (!current || conflict.value) return
+  const assignments = new Map(readQueue(props.workspaceKey).map(item => [item.id, item.draftId]))
+  const accepted = items.filter(item => !item.id || (assignments.has(item.id) &&
+    (!assignments.get(item.id) || assignments.get(item.id) === current.id)))
+  const newCount = accepted.filter(item => !item.id || !pendingRows.value.some(row => row.market_entry === item.id)).length
+  if (newCount > marketCapacity.value) {
     error.value = '草稿最多 250 行，请减少选料数量或另开草稿'
     return
   }
-  for (const { product, quantity } of items) {
-    let row = pendingRows.value.find(blankProductRow)
+  for (const { product, quantity, id } of accepted) {
+    let row = id ? pendingRows.value.find(item => item.market_entry === id) : undefined
+    if (row) {
+      row.quantity = quantity
+      continue
+    }
+    row = pendingRows.value.find(blankProductRow)
     if (!row) {
       rows.value.push(blank(nextLine()))
       row = rows.value[rows.value.length - 1]
@@ -240,9 +453,13 @@ function addProducts(items: { product: LcscProduct; quantity: number | '' }[]) {
     const { catalog_code, catalog_url, ...fields } = product
     Object.assign(row, {
       description: fields.name || fields.model || catalog_code,
-      catalog_code, catalog_url, product: fields, quantity, deferred: false,
+      catalog_code, catalog_url, product: fields, quantity, deferred: false, market_entry: id || null,
     })
   }
+  checkpoint()
+  const ids = new Set(accepted.map(item => item.id).filter(Boolean))
+  if (ids.size && localSaved.value) updateQueue(props.workspaceKey, queue =>
+    queue.map(item => ids.has(item.id) ? { ...item, draftId: current.id } : item))
   if (pendingRows.value.length > 1) mode.value = 'batch'
   void run(savePreview)
 }
@@ -265,19 +482,27 @@ function shiftQuantity(row: Row, change: number) {
   row.quantity = Math.max(0, Math.min(2147483647, Number(row.quantity) + change)) || ''
 }
 
-async function savePreview() {
-  if (!rows.value.length) throw new Error('请先添加来料行')
+async function savePreview(makePreview = true) {
+  if (conflict.value) throw new Error('请先处理草稿版本变化')
+  if (!rows.value.length && !draft.value?.version) throw new Error('请先添加来料行')
   if (pendingRows.value.some(row => row.quantity && (!Number.isInteger(row.quantity) || row.quantity < 1 || row.quantity > 2147483647))) {
     throw new Error('实收件数必须为 1 至 2147483647 的整数')
   }
   if (!draft.value) draft.value = { id: crypto.randomUUID(), version: 0, state: 'open', rows: [], completed: {} }
   const current = draft.value
   const saved = await props.request<SavedPreview>(`${base}/${current.id}`, 'POST', {
-    version: current.version, rows: JSON.parse(payload.value),
+    version: current.version, rows: JSON.parse(payload.value), preview: makePreview,
   })
   applyDraft(saved.draft)
-  preview.value = saved.preview
-  previewPayload.value = payload.value
+  preview.value = saved.preview || undefined
+  previewPayload.value = saved.preview ? payload.value : ''
+}
+
+async function saveToDraft() {
+  checkpoint()
+  if (rows.value.some(rowHasContent) || draft.value?.version) await savePreview(Boolean(preview.value))
+  else if (!localSaved.value) throw new Error('本机草稿暂未保存')
+  notice.value = '已保存到草稿'
 }
 
 watch(liveQuery, (query, _, onCleanup) => {
@@ -297,10 +522,15 @@ watch(liveQuery, (query, _, onCleanup) => {
   onCleanup(() => { active = false; window.clearTimeout(timer) })
 })
 
-watch(payload, (_, __, onCleanup) => {
-  if (!preview.value || fresh.value || busy.value || !editableDraft.value ||
-    pendingRows.value.some(row => !/^(?:C\d+)?$/i.test(row.catalog_code) || (row.new_part && !row.new_part.name))) return
-  const timer = window.setTimeout(() => run(savePreview), 500)
+watch([payload, paste, mode, defaultLocation], checkpoint, { flush: 'sync' })
+watch([payload, busy, conflict], (_, __, onCleanup) => {
+  if (busy.value || conflict.value || !editableDraft.value || payload.value === synced.value ||
+    payload.value === attempted || (!draft.value?.version && !rows.value.some(rowHasContent)) || pendingRows.value.some(row =>
+      !/^(?:C\d+)?$/i.test(row.catalog_code) || (row.new_part && !row.new_part.name))) return
+  const timer = window.setTimeout(() => {
+    attempted = payload.value
+    void run(() => savePreview(Boolean(preview.value)))
+  }, 750)
   onCleanup(() => window.clearTimeout(timer))
 })
 
@@ -331,12 +561,25 @@ async function confirm() {
 }
 
 async function cancel() {
-  if (!draft.value?.version) return start()
   if (!window.confirm('放弃这份草稿尚未入账的来料？')) return
+  if (!draft.value) return
+  if (!draft.value.version) {
+    const id = draft.value.id
+    draft.value.state = 'cancelled'
+    clearJournal(id)
+    releaseEntries(id)
+    start()
+    return
+  }
   applyDraft(await props.request<Draft>(`${base}/${draft.value.id}/cancel`, 'POST', { version: draft.value.version }))
   preview.value = undefined
   notice.value = '未入账的来料已放弃'
   await loadDrafts()
+}
+
+function removeRow(row: Row) {
+  rows.value = rows.value.filter(item => item.line !== row.line)
+  if (draft.value && row.market_entry) releaseEntries(draft.value.id, pendingRows.value)
 }
 </script>
 
@@ -346,19 +589,34 @@ async function cancel() {
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
     <fieldset :disabled="busy">
-      <div class="stock-search">
-        <label>入库草稿<select v-model="chosenDraft">
-          <option value="">选择已保存草稿</option>
-          <option v-for="item in drafts" :key="item.id" :value="item.id">
-            {{ item.state === 'open' ? '待处理' : '已结束' }} · {{ new Date(item.updated * 1000).toLocaleString() }} · {{ item.id.slice(0, 8) }}
-          </option>
-          <option v-if="draft && !drafts.some(item => item.id === draft?.id)" :value="draft.id">当前草稿</option>
-        </select></label>
-        <button type="button" class="secondary" :disabled="!chosenDraft" @click="openSaved">打开</button>
+      <div class="actions">
         <button v-if="editable" type="button" class="secondary" @click="start">新草稿</button>
+        <button v-if="editableDraft && !conflict" type="button" class="secondary" :disabled="!rows.some(rowHasContent) && !paste.trim()" @click="run(saveToDraft)">保存到草稿</button>
+        <small v-if="editableDraft && localSaved">{{ payload === synced && !paste.trim() ? '已自动保存到仓库草稿' : '已自动保存到本机草稿' }}</small>
       </div>
-      <template v-if="editableDraft">
-        <LcscPanel :capacity="marketCapacity" @add="addProduct" @batch="addProducts" />
+      <p v-if="storageError" class="notice error" role="alert">{{ storageError }}</p>
+      <details class="intake-links">
+        <summary>入库草稿</summary>
+        <button type="button" class="secondary" @click="showHistory = !showHistory">{{ showHistory ? '查看待处理草稿' : '查看已结束草稿' }}</button>
+        <p v-if="!visibleDrafts.length">这里还没有草稿。</p>
+        <ul v-else class="records">
+          <li v-for="item in visibleDrafts" :key="item.id">
+            <span><strong>{{ item.title || '入库草稿' }}</strong>
+              <small>{{ item.local ? '本机草稿' : item.state === 'closed' ? '已结束' : '仓库草稿' }} · {{ item.row_count ?? 0 }} 行 · {{ new Date(item.updated * 1000).toLocaleString() }}</small>
+            </span>
+            <button type="button" class="secondary" @click="openSaved(item.id)">{{ item.state === 'closed' ? '查看回执' : '继续填写' }}</button>
+          </li>
+        </ul>
+      </details>
+      <div v-if="conflict" class="notice">
+        <p>仓库里的草稿已更新。本机编辑仍保留。</p>
+        <div class="actions">
+          <button type="button" class="secondary" @click="useRemote(false)">打开仓库版本</button>
+          <button type="button" @click="useRemote(true)">把本机编辑另存为草稿</button>
+        </div>
+      </div>
+      <template v-if="editableDraft && !conflict">
+        <LcscPanel v-if="draft" :capacity="marketCapacity" :scope="workspaceKey" :draft-id="draft.id" @add="addProduct" @batch="addProducts" />
         <div class="intake-modes actions" aria-label="入库录入方式">
           <button type="button" :class="{ secondary: mode !== 'single' }" :aria-pressed="mode === 'single'" @click="changeMode('single')">单件快加</button>
           <button type="button" :class="{ secondary: mode !== 'batch' }" :aria-pressed="mode === 'batch'" @click="changeMode('batch')">批量入库</button>
@@ -385,7 +643,7 @@ async function cancel() {
                 <strong>第 {{ row.line }} 行 <span v-if="row.raw_quantity">· 原数量 {{ row.raw_quantity }}</span></strong>
                 <div class="actions">
                   <button type="button" class="secondary" @click="row.deferred = !row.deferred">{{ row.deferred ? '恢复处理' : '暂缓' }}</button>
-                  <button type="button" class="secondary" @click="rows = rows.filter(item => item.line !== row.line)">移除</button>
+                  <button type="button" class="secondary" @click="removeRow(row)">移除</button>
                 </div>
               </div>
               <div class="stock-fields">

@@ -21,8 +21,8 @@ const localCurrent = development ? `http://127.0.0.1:${development.current}` : b
 const localPrevious = development ? `http://127.0.0.1:${development.previous}` : previous
 const defaultApiOrigin = import.meta.env.VITE_INVENTORY_API_ORIGIN || (windows ? localCurrent : previous)
 const savedOrigin = localStorage.getItem('inventory.api-origin')
-const apiOrigin = ref(windows && [bundled, 'http://127.0.0.1:8767', localCurrent].includes(savedOrigin || '') ? localCurrent
-  : windows && [previous, 'http://127.0.0.1:8768', localPrevious].includes(savedOrigin || '') ? localPrevious
+const apiOrigin = ref(windows && [bundled, 'http://127.0.0.1:8767', 'http://127.0.0.1:8769', localCurrent].includes(savedOrigin || '') ? localCurrent
+  : windows && [previous, 'http://127.0.0.1:8768', 'http://127.0.0.1:8770', localPrevious].includes(savedOrigin || '') ? localPrevious
     : savedOrigin || defaultApiOrigin)
 const serviceSettings = ref(false)
 const serverInput = ref(apiOrigin.value)
@@ -162,9 +162,13 @@ function signIn(register = false) {
   })
 }
 
-function warehouseKey() {
-  const source = windows && apiOrigin.value === localCurrent ? bundled
+function workspaceSource() {
+  return windows && apiOrigin.value === localCurrent ? bundled
     : windows && apiOrigin.value === localPrevious ? previous : apiOrigin.value
+}
+
+function warehouseKey() {
+  const source = workspaceSource()
   return `inventory.warehouse:${source}:${session.value?.username.toLowerCase()}`
 }
 
@@ -322,6 +326,7 @@ function confirmUpdate(prompt: string, path: string, method: string, message: st
           :editable="selected.role !== 'reader'" :owner="selected.role === 'owner'" :request="request"
           @quick-receipt="sku => { intakeSku = sku; warehouseTab = 'intake' }" />
         <IntakePanel v-else-if="warehouseTab === 'intake'" :key="selected.id" :warehouse="selected.id"
+          :workspace-key="JSON.stringify([workspaceSource(), session.username.toLowerCase(), selected.id])"
           :warehouse-name="selected.name" :editable="selected.role !== 'reader'" :initial-sku="intakeSku" :request="request" />
         <BomPanel v-else-if="warehouseTab === 'bom'" :key="selected.id" :warehouse="selected.id"
           :warehouse-name="selected.name" :editable="selected.role !== 'reader'" :request="request" />

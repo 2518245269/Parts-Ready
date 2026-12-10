@@ -133,9 +133,9 @@ $clientPath = (Resolve-Path -LiteralPath $Client).Path
 $ownedService = Join-Path (Split-Path -Parent $clientPath) 'service/Inventory.LocalService.exe'
 if ($Recovery) {
     $fixtureDirectory = Split-Path -Parent $clientPath
-    $Service = 'http://127.0.0.1:8770'
-    if (Get-NetTCPConnection -LocalPort 8769,8770 -State Listen -ErrorAction SilentlyContinue) {
-        throw 'Recovery test needs ports 8769 and 8770'
+    $Service = 'http://127.0.0.1:8772'
+    if (Get-NetTCPConnection -LocalPort 8771,8772 -State Listen -ErrorAction SilentlyContinue) {
+        throw 'Recovery test needs ports 8771 and 8772'
     }
     & ./.venv/Scripts/python.exe tests/upgrade_fixture.py $fixtureDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Recovery fixture failed' }
@@ -191,7 +191,7 @@ try {
         Check-Text '24 件'
         Check-Text '原始流水'
         Click '检查更新'
-        Check-Text '当前版本 0.3.3'
+        Check-Text '当前版本 0.3.4'
         Fill '更新源地址' 'http://updates.example.test/windows.json'
         Click '检查新版本'
         Check-Text '更新源须使用 HTTPS'
@@ -276,6 +276,7 @@ $null = Request "$route/stock-movements" 'POST' @{
         $script:Window = $marketDialog
         Check-Text '待入库商品'
         $oldClipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
+        $oldText = [System.Windows.Forms.Clipboard]::GetText()
         try {
             $one = @('名称：1x2P 间距:2.54mm 方针 直插', '型号：B-2100S02P-A110', '品牌：Ckmtw(灿科盟)', '封装：插件,P=2.54mm', '编号：C124375')
             $two = @('名称：1x3P 间距:2.54mm 方针 直插', '型号：B-2100S03P-A110', '品牌：Ckmtw(灿科盟)', '封装：插件,P=2.54mm', '编号：C124376')
@@ -288,24 +289,79 @@ $null = Request "$route/stock-movements" 'POST' @{
             [System.Windows.Forms.Clipboard]::SetText(($one -join [Environment]::NewLine))
             Check-Text '商品已在列表中，保留原数量'
             Check-Text '2 种 · 11 件'
+            $marketDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+            $script:Window = $mainWindow
+            Click '在软件内打开立创商城'
+            $marketDialog = Find-Element { $_.Current.Name -eq '立创商城 · 选料' -and $_.Current.ProcessId -eq $process.Id } '重新打开商城' $automation::RootElement
+            $script:Window = $marketDialog
+            Check-Text '2 种 · 11 件'
             Click '整批带回入库'
         } finally {
             $script:Window = $mainWindow
-            if ($oldClipboard) { [System.Windows.Forms.Clipboard]::SetDataObject($oldClipboard, $true) }
-            else { [System.Windows.Forms.Clipboard]::Clear() }
+            try {
+                if ($oldClipboard) { [System.Windows.Forms.Clipboard]::SetDataObject($oldClipboard, $true, 10, 50) }
+                else { [System.Windows.Forms.Clipboard]::Clear() }
+            } catch {
+                if ($oldText) { [System.Windows.Forms.Clipboard]::SetText($oldText) }
+                else { Write-Warning 'Could not restore the previous clipboard object' }
+            }
         }
         Check-Text '疑似新件'
-        Click '拟新建元件'
+        Click '在软件内打开立创商城'
+        $marketDialog = Find-Element { $_.Current.Name -eq '立创商城 · 选料' -and $_.Current.ProcessId -eq $process.Id } '已带回的商城列表' $automation::RootElement
+        $script:Window = $marketDialog
+        Check-Text '2 种 · 11 件'
+        Check-Text '已在本草稿'
+        $marketDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        $script:Window = $mainWindow
         Click '拟新建元件'
         Click '更新预览'
-        Click '确认这 2 种、11 件'
-        Check-Text '已入库 11 件'
+        Click '确认这 1 种、4 件'
+        Check-Text '已入库 4 件'
+        $null = $process.CloseMainWindow()
+        if (!$process.WaitForExit(7000)) { throw 'Could not restart the desktop client' }
+        $process = Start-Process -FilePath $clientPath -PassThru -WindowStyle Normal
+        $script:Window = Find-AppWindow $process
+        Fill '用户名' $credentials.username
+        Fill '密码' $credentials.password
+        Click '登录'
+        Click '到货入库'
+        Check-Text '已恢复上次的入库草稿'
+        Check-Text 'C124376'
+        Click '立创商城选料'
+        Click '在软件内打开立创商城'
+        $mainWindow = $script:Window
+        $marketDialog = Find-Element { $_.Current.Name -eq '立创商城 · 选料' -and $_.Current.ProcessId -eq $process.Id } '重启后的商城列表' $automation::RootElement
+        $script:Window = $marketDialog
+        Check-Text '1 种 · 7 件'
+        $marketDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        $script:Window = $mainWindow
+        Click '拟新建元件'
+        Click '匹配并预览'
+        Click '确认这 1 种、7 件'
+        Check-Text '已入库 7 件'
         $verified = (Request "$route/components?q=C124375").items[0]
         $second = (Request "$route/components?q=C124376").items[0]
         if ($verified.model -ne 'B-2100S02P-A110' -or $verified.quantity -ne 4 -or $second.quantity -ne 7) {
             throw 'Expected both copied manufacturer parts to retain their quantities'
         }
-        Write-Output 'Windows LCSC acceptance passed: two clipboard copies, deduplication, quantity edits and 4 + 7 stock confirmation'
+        Click '新草稿'
+        Click '批量入库'
+        Fill '粘贴到货清单' "R-017`t9`tA3"
+        $null = $process.CloseMainWindow()
+        if (!$process.WaitForExit(7000)) { throw 'Could not restart after a local-only edit' }
+        $process = Start-Process -FilePath $clientPath -PassThru -WindowStyle Normal
+        $script:Window = Find-AppWindow $process
+        Fill '用户名' $credentials.username
+        Fill '密码' $credentials.password
+        Click '登录'
+        Click '到货入库'
+        Check-Text '已恢复上次的入库草稿'
+        Click '导入并匹配'
+        Check-Text '确认这 1 种、9 件'
+        Check-Balance 34
+        Write-Output 'Windows draft acceptance passed: saved marketplace list, restart resume, partial receipt cleanup, and 4 + 7 stock confirmation'
+        Write-Output 'Windows local-only draft acceptance passed: unprocessed clipboard text restored after close and restart'
     }
     Write-Output 'Windows UI acceptance passed: login, batch 25 from 12 to 37, pending lines, marketplace link, live single arrival +2 and BOM issue -5'
 } catch {

@@ -5,7 +5,7 @@ import type { LcscProduct } from './lcscProduct'
 import { decodeQueue } from './lcscQueue'
 import type { QueueItem } from './lcscQueue'
 
-const props = defineProps<{ capacity: number }>()
+const props = defineProps<{ capacity: number; scope: string; draftId: string }>()
 const emit = defineEmits<{ add: [product: LcscProduct]; batch: [items: QueueItem[]] }>()
 type DesktopBridge = EventTarget & { postMessage(message: string): void }
 const desktop = (window as Window & { chrome?: { webview?: DesktopBridge } }).chrome?.webview
@@ -48,14 +48,14 @@ async function readClipboard() {
 
 function openStore() {
   const value = keyword.value || product.value?.catalog_code || product.value?.model || ''
-  desktop?.postMessage(`lcsc.open:${props.capacity}:${value}`)
+  desktop?.postMessage(`lcsc.open:${props.capacity}:${encodeURIComponent(props.scope)}:${props.draftId}:${value}`)
 }
 
 function receiveProduct(event: Event) {
   const message = (event as MessageEvent).data
   if (typeof message !== 'string' || !message.startsWith('lcsc.batch:')) return
   try {
-    const items = decodeQueue(message.slice('lcsc.batch:'.length), props.capacity)
+    const items = decodeQueue(message.slice('lcsc.batch:'.length), 250)
     emit('batch', items)
     error.value = ''
     status.value = `${items.length} 种商品已带回草稿，请核对匹配及库位`
@@ -84,7 +84,7 @@ function add() {
         <a v-if="keyword || product" :href="searchLink" target="_blank" rel="noopener noreferrer">在立创商城搜索</a>
       </div>
       <div v-if="desktop" class="actions intake-links">
-        <button type="button" class="secondary" :disabled="capacity === 0" @click="openStore">在软件内打开立创商城</button>
+        <button type="button" class="secondary" @click="openStore">在软件内打开立创商城</button>
       </div>
       <div class="intake-input">
         <label>粘贴立创商品信息

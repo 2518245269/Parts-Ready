@@ -113,6 +113,13 @@ CREATE TABLE IF NOT EXISTS intake_receipts (
     FOREIGN KEY (warehouse, draft) REFERENCES intake_drafts(warehouse, id)
 );
 
+CREATE TABLE IF NOT EXISTS intake_market_claims (
+    warehouse INTEGER NOT NULL REFERENCES warehouses(id),
+    entry TEXT NOT NULL,
+    receipt INTEGER NOT NULL REFERENCES intake_receipts(id),
+    PRIMARY KEY (warehouse, entry)
+);
+
 CREATE TABLE IF NOT EXISTS bom_sources (
     id TEXT PRIMARY KEY,
     warehouse INTEGER NOT NULL REFERENCES warehouses(id),

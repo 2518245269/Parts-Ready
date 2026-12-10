@@ -47,9 +47,9 @@ internal sealed class InventoryWindow : Form
         try
         {
             bool development = !String.IsNullOrEmpty(legacyDatabase);
-            await StartLocalService(development ? 8769 : 8766);
+            await StartLocalService(development ? 8771 : 8766);
             if (development && File.Exists(legacyDatabase))
-                await StartLocalService(8770, legacyDatabase);
+                await StartLocalService(8772, legacyDatabase);
             string profileDirectory = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ComponentInventory", "WebView2");
@@ -63,7 +63,7 @@ internal sealed class InventoryWindow : Form
             if (development)
             {
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(
-                    "if (location.origin === 'https://inventory.localhost') window.inventoryDevelopment = { current: 8769, previous: 8770 };");
+                    "if (location.origin === 'https://inventory.localhost') window.inventoryDevelopment = { current: 8771, previous: 8772 };");
             }
             core.SetVirtualHostNameToFolderMapping(
                 AppHost, Path.Combine(AppContext.BaseDirectory, "wwwroot"),
@@ -101,18 +101,21 @@ internal sealed class InventoryWindow : Form
                 string value;
                 try { value = message.TryGetWebMessageAsString(); }
                 catch (ArgumentException) { return; }
-                if (String.IsNullOrEmpty(value) || !value.StartsWith("lcsc.open:", StringComparison.Ordinal) || value.Length > 230) return;
-                string[] command = value.Split(new[] { ':' }, 3);
+                if (String.IsNullOrEmpty(value) || !value.StartsWith("lcsc.open:", StringComparison.Ordinal) || value.Length > 1200) return;
+                string[] command = value.Split(new[] { ':' }, 5);
                 int capacity;
-                if (command.Length != 3 || !Int32.TryParse(command[1], out capacity) || capacity < 1 || capacity > 250) return;
-                string query = command[2].Trim();
+                Guid draft;
+                if (command.Length != 5 || !Int32.TryParse(command[1], out capacity) || capacity < 0 || capacity > 250 ||
+                    String.IsNullOrWhiteSpace(command[2]) || !Guid.TryParse(command[3], out draft)) return;
+                string scope = Uri.UnescapeDataString(command[2]);
+                string query = command[4].Trim();
                 string start = System.Text.RegularExpressions.Regex.IsMatch(query, "^C[0-9]{1,20}$")
                     ? "https://www.lcsc.com/product-detail/" + query + ".html"
                     : query.Length == 0 ? "https://www.szlcsc.com/" : "https://so.szlcsc.com/global.html?k=" + Uri.EscapeDataString(query);
                 BeginInvoke((Action)(() =>
                 {
                     if (IsDisposed) return;
-                    using (var store = new MarketplaceWindow(start, capacity, environment))
+                    using (var store = new MarketplaceWindow(start, capacity, scope, draft, environment))
                     {
                         if (store.ShowDialog(this) == DialogResult.OK && !IsDisposed)
                             core.PostWebMessageAsString("lcsc.batch:" + store.ProductsJson);
@@ -204,11 +207,11 @@ internal sealed class MarketplaceWindow : Form
     private readonly Queue<string> waitingCopies = new Queue<string>();
     private bool listening;
     private bool queueReady;
-    private bool hasItems;
+    private bool unsaved;
     private uint clipboardSequence;
     public string ProductsJson { get; private set; }
 
-    public MarketplaceWindow(string start, int capacity, CoreWebView2Environment appEnvironment)
+    public MarketplaceWindow(string start, int capacity, string scope, Guid draft, CoreWebView2Environment appEnvironment)
     {
         Text = "立创商城 · 选料";
         ClientSize = new Size(1250, 760);
@@ -244,7 +247,7 @@ internal sealed class MarketplaceWindow : Form
             clipboardSequence = GetClipboardSequenceNumber();
             listening = AddClipboardFormatListener(Handle);
             if (!listening) status.Text = "自动记录暂不可用，可以点「补录剪贴板」。";
-            await InitializeQueue(capacity, appEnvironment);
+            await InitializeQueue(capacity, scope, draft, appEnvironment);
         };
         Shown += async (sender, args) =>
         {
@@ -311,9 +314,9 @@ internal sealed class MarketplaceWindow : Form
 
     protected override void OnFormClosing(FormClosingEventArgs args)
     {
-        if (hasItems && ProductsJson == null && args.CloseReason == CloseReason.UserClosing)
+        if (unsaved && ProductsJson == null && args.CloseReason == CloseReason.UserClosing)
         {
-            args.Cancel = MessageBox.Show(this, "列表里还有商品。关闭窗口将放弃这批选料，确定关闭吗？",
+            args.Cancel = MessageBox.Show(this, "列表的最新改动未能写入本机。确定关闭商城窗口吗？",
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
         }
         base.OnFormClosing(args);
@@ -346,14 +349,15 @@ internal sealed class MarketplaceWindow : Form
         if (manual && !IsDisposed) status.Text = "剪贴板暂不可用，请重试。";
     }
 
-    private async Task InitializeQueue(int capacity, CoreWebView2Environment environment)
+    private async Task InitializeQueue(int capacity, string scope, Guid draft, CoreWebView2Environment environment)
     {
         try
         {
             await queue.EnsureCoreWebView2Async(environment);
             if (IsDisposed) return;
             var core = queue.CoreWebView2;
-            string address = "https://" + InventoryWindow.AppHost + "/index.html?lcsc-queue=" + capacity;
+            string address = "https://" + InventoryWindow.AppHost + "/index.html?lcsc-queue=" + capacity
+                + "&scope=" + Uri.EscapeDataString(scope) + "&draft=" + draft.ToString();
             core.SetVirtualHostNameToFolderMapping(InventoryWindow.AppHost,
                 Path.Combine(AppContext.BaseDirectory, "wwwroot"), CoreWebView2HostResourceAccessKind.Deny);
             core.Settings.AreHostObjectsAllowed = false;
@@ -370,9 +374,9 @@ internal sealed class MarketplaceWindow : Form
                     queueReady = true;
                     while (waitingCopies.Count > 0) core.PostWebMessageAsString(waitingCopies.Dequeue());
                 }
-                else if (value == "lcsc.queue.dirty") hasItems = true;
-                else if (value == "lcsc.queue.empty") hasItems = false;
-                else if (hasItems && !String.IsNullOrEmpty(value) && value.Length < 4000000 &&
+                else if (value == "lcsc.queue.dirty") unsaved = true;
+                else if (value == "lcsc.queue.saved") unsaved = false;
+                else if (!String.IsNullOrEmpty(value) && value.Length < 4000000 &&
                     value.StartsWith(QueueSubmit, StringComparison.Ordinal))
                 {
                     ProductsJson = value.Substring(QueueSubmit.Length);

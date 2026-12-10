@@ -1,16 +1,35 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { collectProduct, validQuantity } from './lcscQueue'
+import { collectProduct, queueKey, readQueue, updateQueue, validQuantity } from './lcscQueue'
 import type { QueueItem } from './lcscQueue'
 
 type DesktopBridge = EventTarget & { postMessage(message: string): void }
 const desktop = (window as Window & { chrome?: { webview?: DesktopBridge } }).chrome?.webview
-const limit = Math.min(250, Math.max(0, Number(new URLSearchParams(location.search).get('lcsc-queue')) || 0))
-const items = ref<QueueItem[]>([])
+const params = new URLSearchParams(location.search)
+const limit = Math.min(250, Math.max(0, Number(params.get('lcsc-queue')) || 0))
+const scope = params.get('scope') || ''
+const draftId = params.get('draft') || ''
+const items = ref<QueueItem[]>(readQueue(scope))
 const notice = ref('')
 const error = ref('')
 const active = ref('')
 const total = computed(() => items.value.reduce((sum, item) => sum + item.quantity, 0))
+const eligible = computed(() => items.value.filter(item => !item.draftId || item.draftId === draftId))
+
+function save(edit: (items: QueueItem[]) => QueueItem[]) {
+  try {
+    items.value = updateQueue(scope, edit)
+    desktop?.postMessage('lcsc.queue.saved')
+  } catch (failure) {
+    if (failure instanceof DOMException) {
+      desktop?.postMessage('lcsc.queue.dirty')
+      error.value = '待入库列表暂时无法保存，请检查本机存储空间。'
+      return false
+    }
+    throw failure
+  }
+  return true
+}
 
 function receive(event: Event) {
   const message = (event as MessageEvent).data
@@ -20,12 +39,11 @@ function receive(event: Event) {
   const raw = message.slice(manual ? 'lcsc.paste:'.length : 'lcsc.copy:'.length)
   if (!manual && !/(?:型号|厂家型号)\s*[:：]/.test(raw)) return
   try {
-    const next = collectProduct(items.value, raw, limit)
-    items.value = next.items
+    const next = collectProduct(readQueue(scope), raw, 250)
+    if (!save(() => next.items)) return
     active.value = next.key
     error.value = ''
     notice.value = next.duplicate ? '商品已在列表中，保留原数量。' : '已自动加入一项。'
-    desktop?.postMessage('lcsc.queue.dirty')
     void nextTick(() => document.getElementById('last-copied-product')?.scrollIntoView({ block: 'nearest' }))
   } catch (failure) {
     notice.value = ''
@@ -42,39 +60,51 @@ function editQuantity(item: QueueItem, event: Event, commit = false) {
     }
     return
   }
-  item.quantity = field.valueAsNumber
-  error.value = ''
+  const quantity = field.valueAsNumber
+  if (item.quantity === quantity) return
+  if (save(rows => rows.map(row => row.id === item.id ? { ...row, quantity } : row))) error.value = ''
 }
 
 function remove(item: QueueItem) {
-  items.value = items.value.filter(row => row.key !== item.key)
-  if (!items.value.length) desktop?.postMessage('lcsc.queue.empty')
+  if (item.draftId || !save(rows => rows.filter(row => row.id !== item.id))) return
   error.value = ''
   notice.value = ''
 }
 
 function send() {
-  if (!items.value.length) return
-  const payload = items.value.map(item => ({ raw: item.product.raw, quantity: item.quantity }))
+  if (!eligible.value.length) return
+  if (eligible.value.filter(item => !item.draftId).length > limit) {
+    error.value = `当前草稿还能加 ${limit} 行，请在右侧移除多出的商品或另开草稿。`
+    return
+  }
+  const payload = eligible.value.map(item => ({ raw: item.product.raw, quantity: item.quantity, id: item.id }))
   desktop?.postMessage('lcsc.queue.submit:' + JSON.stringify(payload))
+}
+
+function refresh(event: StorageEvent) {
+  if (event.key === queueKey(scope)) items.value = readQueue(scope)
 }
 
 onMounted(() => {
   desktop?.addEventListener('message', receive)
+  window.addEventListener('storage', refresh)
   desktop?.postMessage('lcsc.queue.ready')
 })
-onUnmounted(() => desktop?.removeEventListener('message', receive))
+onUnmounted(() => {
+  desktop?.removeEventListener('message', receive)
+  window.removeEventListener('storage', refresh)
+})
 </script>
 
 <template>
   <main class="market-queue">
     <header>
       <h1>待入库商品</h1>
-      <p>在左侧商品页点「复制详情」，商品会自动加入。件数可以直接修改。</p>
+      <p>复制详情后自动保存。带回草稿的商品在确认入库后移除。</p>
     </header>
     <div class="market-queue-tools">
       <strong>{{ items.length }} 种 · {{ total }} 件</strong>
-      <button type="button" :disabled="!items.length" @click="send">整批带回入库</button>
+      <button type="button" :disabled="!eligible.length" @click="send">整批带回入库</button>
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
@@ -82,9 +112,10 @@ onUnmounted(() => desktop?.removeEventListener('message', receive))
       <li v-for="item in items" :id="active === item.key ? 'last-copied-product' : undefined" :key="item.key">
         <strong>{{ item.product.name || item.product.model }}</strong>
         <small>{{ [item.product.model, item.product.manufacturer, item.product.footprint, item.product.catalog_code].filter(Boolean).join(' · ') }}</small>
+        <small v-if="item.draftId">{{ item.draftId === draftId ? '已在本草稿 · 修改件数后可再次带回' : '已在其他草稿' }}</small>
         <div class="stock-search">
-          <label>实收件数<input :aria-label="`实收件数 ${item.product.model}`" type="number" min="1" max="2147483647" step="1" :value="item.quantity" @input="editQuantity(item, $event)" @change="editQuantity(item, $event, true)" /></label>
-          <button type="button" class="secondary" :aria-label="`移除 ${item.product.model}`" @click="remove(item)">移除</button>
+          <label>实收件数<input :disabled="Boolean(item.draftId && item.draftId !== draftId)" :aria-label="`实收件数 ${item.product.model}`" type="number" min="1" max="2147483647" step="1" :value="item.quantity" @input="editQuantity(item, $event)" @change="editQuantity(item, $event, true)" /></label>
+          <button v-if="!item.draftId" type="button" class="secondary" :aria-label="`移除 ${item.product.model}`" @click="remove(item)">移除</button>
         </div>
       </li>
     </ul>

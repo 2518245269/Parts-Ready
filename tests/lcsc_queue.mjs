@@ -17,7 +17,9 @@ assert.throws(() => collectProduct(next.items, product('B-2100S04P-A110', 'C1243
 assert.throws(() => collectProduct(next.items, 'C124375', 2), /完整型号/)
 assert.equal(validQuantity(0), false)
 assert.equal(validQuantity(4.5), false)
-const sent = decodeQueue(JSON.stringify([{ raw: twoPin, quantity: 4 }, { raw: threePin, quantity: 7 }]), 2)
+const oneId = next.items[0].id
+const twoId = next.items[1].id
+const sent = decodeQueue(JSON.stringify([{ raw: twoPin, quantity: 4, id: oneId }, { raw: threePin, quantity: 7, id: twoId }]), 2)
 assert.deepEqual(sent.map(item => item.quantity), [4, 7])
-assert.throws(() => decodeQueue(JSON.stringify([{ raw: twoPin, quantity: 4 }, { raw: twoPin, quantity: 7 }]), 2), /重复/)
+assert.throws(() => decodeQueue(JSON.stringify([{ raw: twoPin, quantity: 4, id: oneId }, { raw: twoPin, quantity: 7, id: twoId }]), 2), /重复/)
 console.log('LCSC queue passed: multi-product, quantity, deduplication, conflict and batch transport')

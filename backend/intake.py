@@ -41,6 +41,7 @@ class IntakeRow(BaseModel):
     catalog_code: str = Field(default="", pattern=r"^(?:[Cc][0-9]+)?$", max_length=32)
     catalog_url: str = Field(default="", max_length=500, pattern=CATALOG_URL)
     product: ProductInfo | None = None
+    market_entry: UUID | None = None
     component: int | None = Field(default=None, gt=0)
     new_part: ComponentInput | None = None
     deferred: bool = False
@@ -49,6 +50,11 @@ class IntakeRow(BaseModel):
 class IntakeSave(BaseModel):
     version: int = Field(default=0, ge=0)
     rows: list[IntakeRow] = Field(max_length=250)
+    preview: bool = True
+
+
+class MarketStatus(BaseModel):
+    entries: list[UUID] = Field(max_length=250)
 
 
 class IntakeCommand(BaseModel):
@@ -133,7 +139,9 @@ def make_preview(conn, warehouse, draft, locations):
 
     groups, planned_keys, lines = {}, {}, []
     completed = json.loads(draft["completed"])
-    for row in json.loads(draft["rows"]):
+    source_rows = json.loads(draft["rows"])
+    claimed = claimed_market_entries(conn, warehouse, [row["market_entry"] for row in source_rows if row.get("market_entry")])
+    for row in source_rows:
         number = str(row["line"])
         if number in completed:
             lines.append({"line": row["line"], "status": "posted", **completed[number]})
@@ -158,6 +166,9 @@ def make_preview(conn, warehouse, draft, locations):
             "status": "matched" if chosen else "choose" if compatible or (product and candidates) or row["component"] else "suspected",
         }
         lines.append(matched)
+        if row.get("market_entry") in claimed:
+            matched.update(status="deferred", message="这项立创选料已经入库，请移除本行")
+            continue
         if row["catalog_url"].startswith("https://www.lcsc.com/product-detail/") and row["catalog_code"]:
             url_code = row["catalog_url"].split("/product-detail/", 1)[1].split(".html", 1)[0]
             if identity(url_code) != identity(row["catalog_code"]):
@@ -268,9 +279,30 @@ def list_drafts(warehouse: int, credentials=Depends(bearer)):
     with db() as conn:
         membership(conn, warehouse, account(conn, credentials))
         return [dict(row) for row in conn.execute(
-            "SELECT id, updated, state, version FROM intake_drafts WHERE warehouse = ? AND state != 'cancelled' "
+            "SELECT id, updated, state, version, json_array_length(rows) AS row_count, "
+            "(SELECT count(*) FROM json_each(completed)) AS posted_count, "
+            "(SELECT json_extract(value, '$.description') FROM json_each(rows) "
+            "WHERE trim(COALESCE(json_extract(value, '$.description'), '')) != '' LIMIT 1) AS title "
+            "FROM intake_drafts WHERE warehouse = ? AND state != 'cancelled' "
             "ORDER BY updated DESC, rowid DESC LIMIT 50", (warehouse,)
         )]
+
+
+def claimed_market_entries(conn, warehouse, entries):
+    if not entries:
+        return set()
+    placeholders = ", ".join("?" for _ in entries)
+    return {row["entry"] for row in conn.execute(
+        f"SELECT entry FROM intake_market_claims WHERE warehouse = ? AND entry IN ({placeholders})",
+        (warehouse, *entries),
+    )}
+
+
+@app.post(PATH + "/market-status")
+def market_status(warehouse: int, form: MarketStatus, credentials=Depends(bearer)):
+    with db() as conn:
+        membership(conn, warehouse, account(conn, credentials))
+        return sorted(claimed_market_entries(conn, warehouse, [str(entry) for entry in set(form.entries)]))
 
 
 @app.get(PATH + "/{draft}")
@@ -299,9 +331,12 @@ def open_receipt(warehouse: int, draft: UUID, receipt: int, credentials=Depends(
 def save_draft(warehouse: int, draft: UUID, form: IntakeSave, credentials=Depends(bearer)):
     with db(write=True) as conn:
         actor = stock_editor(conn, warehouse, credentials)
-        requested = {row.line: row.model_dump() for row in form.rows}
+        requested = {row.line: row.model_dump(mode="json") for row in form.rows}
         if len(requested) != len(form.rows) or any(row.component and row.new_part for row in form.rows):
             raise HTTPException(422, "原行号重复，或同时选择了原档和拟建档")
+        market_entries = [row.market_entry for row in form.rows if row.market_entry]
+        if len(market_entries) != len(set(market_entries)):
+            raise HTTPException(422, "同一条立创选料只能在草稿里出现一次")
         stamp = int(time.time())
         if form.version == 0:
             created = conn.execute(
@@ -327,7 +362,8 @@ def save_draft(warehouse: int, draft: UUID, form: IntakeSave, credentials=Depend
                 conn.execute("UPDATE intake_drafts SET version = version + 1, updated = ?, rows = ? WHERE id = ?",
                              (stamp, json_text(rows), str(draft)))
         saved = get_draft(conn, warehouse, draft)
-        return {"draft": draft_details(saved), "preview": make_preview(conn, warehouse, saved, warehouse_locations(conn, warehouse))}
+        preview = make_preview(conn, warehouse, saved, warehouse_locations(conn, warehouse)) if form.preview else None
+        return {"draft": draft_details(saved), "preview": preview}
 
 
 @app.post(PATH + "/{draft}/cancel")
@@ -368,6 +404,7 @@ def confirm_draft(warehouse: int, draft: UUID, form: IntakeConfirm, credentials=
         ).fetchone()["id"]
         number = f"RK-{receipt:06d}"
         completed = json.loads(saved["completed"])
+        market_entries = {row["line"]: row["market_entry"] for row in json.loads(saved["rows"]) if row.get("market_entry")}
         recorded = []
         for group in preview["groups"]:
             part = group["part"]
@@ -380,6 +417,9 @@ def confirm_draft(warehouse: int, draft: UUID, form: IntakeConfirm, credentials=
                 )
                 recorded.append({**allocation, "component": public_part(part), "movement": movement["id"]})
                 for source in allocation["lines"]:
+                    market_entry = market_entries.get(source["line"])
+                    if market_entry:
+                        conn.execute("INSERT INTO intake_market_claims VALUES (?, ?, ?)", (warehouse, market_entry, receipt))
                     completed[str(source["line"])] = {
                         "receipt": number, "movement": movement["id"], "component": part["sku"],
                         "name": part["name"], "quantity": source["quantity"], "location_name": allocation["name"],
