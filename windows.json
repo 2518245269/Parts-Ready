@@ -1,0 +1,8 @@
+{
+  "version": "0.3.6",
+  "notes": "立创选料和入库草稿的件数与库位可双向同步。更新后沿用原仓库服务和账号。",
+  "file": "ComponentInventory-0.3.6-windows-x64.zip",
+  "url": "./versions/0.3.6/ComponentInventory-0.3.6-windows-x64.zip",
+  "bytes": 19557501,
+  "sha256": "3a3198632084edbedb19d9054ae2d1cdd5fbf4c7925bec609d61a6fac63130fb"
+}
