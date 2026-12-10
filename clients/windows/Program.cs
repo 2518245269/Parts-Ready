@@ -45,9 +45,9 @@ internal sealed class InventoryWindow : Form
         try
         {
             bool development = !String.IsNullOrEmpty(legacyDatabase);
-            await StartLocalService(development ? 8767 : 8766);
+            await StartLocalService(development ? 8769 : 8766);
             if (development && File.Exists(legacyDatabase))
-                await StartLocalService(8768, legacyDatabase);
+                await StartLocalService(8770, legacyDatabase);
             string profileDirectory = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ComponentInventory", "WebView2");
@@ -61,7 +61,7 @@ internal sealed class InventoryWindow : Form
             if (development)
             {
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(
-                    "if (location.origin === 'https://inventory.localhost') window.inventoryDevelopment = true;");
+                    "if (location.origin === 'https://inventory.localhost') window.inventoryDevelopment = { current: 8769, previous: 8770 };");
             }
             core.SetVirtualHostNameToFolderMapping(
                 AppHost, Path.Combine(AppContext.BaseDirectory, "wwwroot"),
@@ -90,6 +90,29 @@ internal sealed class InventoryWindow : Form
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                 }
+            };
+            core.WebMessageReceived += (source, message) =>
+            {
+                Uri origin;
+                if (!Uri.TryCreate(message.Source, UriKind.Absolute, out origin) ||
+                    origin.Scheme != Uri.UriSchemeHttps || origin.Host != AppHost) return;
+                string value;
+                try { value = message.TryGetWebMessageAsString(); }
+                catch (ArgumentException) { return; }
+                if (!value.StartsWith("lcsc.open:", StringComparison.Ordinal) || value.Length > 220) return;
+                string query = value.Substring("lcsc.open:".Length).Trim();
+                string start = System.Text.RegularExpressions.Regex.IsMatch(query, "^C[0-9]{1,20}$")
+                    ? "https://www.lcsc.com/product-detail/" + query + ".html"
+                    : query.Length == 0 ? "https://www.szlcsc.com/" : "https://so.szlcsc.com/global.html?k=" + Uri.EscapeDataString(query);
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed) return;
+                    using (var store = new MarketplaceWindow(start))
+                    {
+                        if (store.ShowDialog(this) == DialogResult.OK && !IsDisposed)
+                            core.PostWebMessageAsString("lcsc.copy:" + store.ProductText);
+                    }
+                }));
             };
             core.Navigate("https://" + AppHost + "/index.html");
         }
@@ -153,5 +176,104 @@ internal sealed class InventoryWindow : Form
             MessageBox.Show(this, "本机仓库服务启动失败。仍可配置远程仓库。\n\n" + error.Message,
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+}
+
+internal sealed class MarketplaceWindow : Form
+{
+    private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill };
+    private readonly Label status = new Label { AutoSize = true, Padding = new Padding(6, 8, 4, 4) };
+    public string ProductText { get; private set; }
+
+    public MarketplaceWindow(string start)
+    {
+        Text = "立创商城 · 选料";
+        ClientSize = new Size(1040, 750);
+        MinimumSize = new Size(680, 490);
+        StartPosition = FormStartPosition.CenterParent;
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(6), WrapContents = true };
+        var add = new Button { Text = "带回已复制的商品", AutoSize = true };
+        add.Click += (sender, args) =>
+        {
+            try
+            {
+                string product = Clipboard.GetText().Trim();
+                if (product.Length == 0 || product.Length > 2000)
+                {
+                    status.Text = "请先在商品页复制一份商品资料（最多 2000 字）。";
+                    return;
+                }
+                ProductText = product;
+                DialogResult = DialogResult.OK;
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                status.Text = "剪贴板暂不可用，请稍后重试。";
+            }
+        };
+        var external = new Button { Text = "在浏览器打开", AutoSize = true };
+        external.Click += (sender, args) =>
+        {
+            try
+            {
+                Uri target = browser.Source;
+                Process.Start(new ProcessStartInfo(IsMarketplace(target) ? target.AbsoluteUri : start) { UseShellExecute = true });
+            }
+            catch (Exception) { status.Text = "暂时无法打开默认浏览器。"; }
+        };
+        toolbar.Controls.Add(add);
+        toolbar.Controls.Add(external);
+        toolbar.Controls.Add(status);
+        Controls.Add(browser);
+        Controls.Add(toolbar);
+        status.Text = "在商品页复制信息后，用左侧按钮带回入库。";
+        Shown += async (sender, args) =>
+        {
+            try
+            {
+                string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ComponentInventory", "MarketplaceWebView2");
+                var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: profile);
+                if (IsDisposed) return;
+                await browser.EnsureCoreWebView2Async(environment);
+                if (IsDisposed) return;
+                var core = browser.CoreWebView2;
+                core.Settings.IsWebMessageEnabled = false;
+                core.Settings.AreHostObjectsAllowed = false;
+                core.NavigationStarting += (s, e) =>
+                {
+                    Uri target;
+                    if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out target) || !IsMarketplace(target))
+                    {
+                        e.Cancel = true;
+                        status.Text = "此页面可在系统浏览器继续。";
+                    }
+                };
+                core.NavigationCompleted += (s, e) =>
+                {
+                    if (!e.IsSuccess) status.Text = "商城页面暂不可用，可试用系统浏览器。";
+                };
+                core.NewWindowRequested += (s, e) =>
+                {
+                    e.Handled = true;
+                    Uri target;
+                    if (e.IsUserInitiated && Uri.TryCreate(e.Uri, UriKind.Absolute, out target) && IsMarketplace(target))
+                        core.Navigate(target.AbsoluteUri);
+                };
+                core.Navigate(start);
+            }
+            catch (Exception)
+            {
+                if (!IsDisposed) status.Text = "商城窗口暂不可用，可在系统浏览器打开。";
+            }
+        };
+    }
+
+    private static bool IsMarketplace(Uri target)
+    {
+        if (target == null || !target.IsAbsoluteUri || target.Scheme != Uri.UriSchemeHttps ||
+            !String.IsNullOrEmpty(target.UserInfo) || !target.IsDefaultPort) return false;
+        return target.Host == "szlcsc.com" || target.Host.EndsWith(".szlcsc.com", StringComparison.OrdinalIgnoreCase)
+            || target.Host == "www.lcsc.com";
     }
 }

@@ -303,6 +303,7 @@ def transfer(warehouse: int, member: int, credentials=Depends(bearer)):
 
 
 MAX_STOCK = 2_147_483_647
+CATALOG_URL = r"^(?:https://(?:item\.szlcsc\.com/[0-9]+\.html|www\.lcsc\.com/product-detail/C[0-9]+\.html)(?:[?#][^\s]*)?)?$"
 
 
 class ComponentInput(BaseModel):
@@ -319,7 +320,7 @@ class ComponentInput(BaseModel):
     drawing: str = Field(default="", max_length=160)
     supplier: str = Field(default="", max_length=200)
     aliases: str = Field(default="", max_length=300)
-    catalog_url: str = Field(default="", max_length=500, pattern=r"^(?:https://item\.szlcsc\.com/[0-9]+\.html(?:[?#][^\s]*)?)?$")
+    catalog_url: str = Field(default="", max_length=500, pattern=CATALOG_URL)
     datasheet_url: str = Field(default="", max_length=500, pattern=r"^(?:https?://[^\s]+)?$")
 
 

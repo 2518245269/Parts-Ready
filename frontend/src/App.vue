@@ -14,15 +14,15 @@ type Session = { token: string; username: string }
 
 const roles = { owner: '所有者', editor: '可编辑成员', reader: '只读成员' }
 const windows = location.hostname === 'inventory.localhost'
-const development = Boolean((window as Window & { inventoryDevelopment?: boolean }).inventoryDevelopment)
+const development = (window as Window & { inventoryDevelopment?: { current: number; previous: number } }).inventoryDevelopment
 const bundled = 'http://127.0.0.1:8766'
 const previous = 'http://127.0.0.1:8765'
-const localCurrent = development ? 'http://127.0.0.1:8767' : bundled
-const localPrevious = development ? 'http://127.0.0.1:8768' : previous
+const localCurrent = development ? `http://127.0.0.1:${development.current}` : bundled
+const localPrevious = development ? `http://127.0.0.1:${development.previous}` : previous
 const defaultApiOrigin = import.meta.env.VITE_INVENTORY_API_ORIGIN || (windows ? localCurrent : previous)
 const savedOrigin = localStorage.getItem('inventory.api-origin')
-const apiOrigin = ref(windows && [bundled, 'http://127.0.0.1:8767'].includes(savedOrigin || '') ? localCurrent
-  : windows && [previous, 'http://127.0.0.1:8768'].includes(savedOrigin || '') ? localPrevious
+const apiOrigin = ref(windows && [bundled, 'http://127.0.0.1:8767', localCurrent].includes(savedOrigin || '') ? localCurrent
+  : windows && [previous, 'http://127.0.0.1:8768', localPrevious].includes(savedOrigin || '') ? localPrevious
     : savedOrigin || defaultApiOrigin)
 const serviceSettings = ref(false)
 const serverInput = ref(apiOrigin.value)

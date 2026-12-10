@@ -11,12 +11,22 @@ from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .main import (
-    MAX_STOCK, ComponentInput, account, app, bearer, db, insert_component, membership,
+    CATALOG_URL, MAX_STOCK, ComponentInput, account, app, bearer, db, insert_component, membership,
     stock_editor, stock_quantity, warehouse_components, write_stock,
 )
 from .matching import identity, search_components
 
 PATH = "/api/warehouses/{warehouse}/intake-drafts"
+
+
+class ProductInfo(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(default="", max_length=120)
+    model: str = Field(default="", max_length=160)
+    manufacturer: str = Field(default="", max_length=120)
+    footprint: str = Field(default="", max_length=80)
+    raw: str = Field(default="", max_length=2000)
 
 
 class IntakeRow(BaseModel):
@@ -29,7 +39,8 @@ class IntakeRow(BaseModel):
     location: int | None = Field(default=None, gt=0)
     location_text: str = Field(default="", max_length=80)
     catalog_code: str = Field(default="", pattern=r"^(?:[Cc][0-9]+)?$", max_length=32)
-    catalog_url: str = Field(default="", max_length=500, pattern=r"^(?:https://item\.szlcsc\.com/[0-9]+\.html(?:[?#][^\s]*)?)?$")
+    catalog_url: str = Field(default="", max_length=500, pattern=CATALOG_URL)
+    product: ProductInfo | None = None
     component: int | None = Field(default=None, gt=0)
     new_part: ComponentInput | None = None
     deferred: bool = False
@@ -100,6 +111,16 @@ def candidate_details(parts, stock):
     return [{**public_part(part), "match": part["match"], "locations": stock[part["id"]]} for part in parts[:50]]
 
 
+def product_candidates(description, parts, code="", product=None):
+    if product:
+        source = {key: product.get(key, "") for key in ("model", "manufacturer", "footprint")}
+        source["catalog_code"] = code
+        identifiers = {key: identity(source[key]) for key in ("catalog_code", "model") if source[key]}
+        plausible = [part for part in parts if any(identity(part.get(key)) == value for key, value in identifiers.items())]
+        return search_components("", plausible, source)
+    return search_components(description, parts, {"catalog_code": code} if code else None) if description or code else []
+
+
 def make_preview(conn, warehouse, draft, locations):
     parts = warehouse_components(conn, warehouse)
     parts_by_id = {part["id"]: part for part in parts}
@@ -117,28 +138,36 @@ def make_preview(conn, warehouse, draft, locations):
         if number in completed:
             lines.append({"line": row["line"], "status": "posted", **completed[number]})
             continue
-        source = {"catalog_code": row["catalog_code"]} if row["catalog_code"] else None
-        candidates = search_components(row["description"], parts, source) if row["description"] or source else []
+        product = row.get("product")
+        candidates = product_candidates(row["description"], parts, row["catalog_code"], product)
         exact = [part for part in candidates if part["match"]["exact"]]
         compatible = [part for part in candidates if not part["match"]["conflicts"]]
         chosen = parts_by_id.get(row["component"])
         if not row["component"] and not row["new_part"] and len(exact) == 1:
             chosen = exact[0]
         selected_code = identity(chosen.get("catalog_code")) if chosen else ""
-        if selected_code and row["catalog_code"] and selected_code != identity(row["catalog_code"]):
+        chosen_match = chosen and next((part["match"] for part in candidates if part["id"] == chosen["id"]), None)
+        if (selected_code and row["catalog_code"] and selected_code != identity(row["catalog_code"])) or (
+            product and chosen and (not chosen_match or chosen_match["conflicts"])
+        ):
             chosen = None
         matched = {
             **row, "selected": chosen["id"] if chosen else None,
             "candidates": candidate_details(candidates, stock),
             "candidate_count": len(candidates),
-            "status": "matched" if chosen else "choose" if compatible or row["component"] else "suspected",
+            "status": "matched" if chosen else "choose" if compatible or (product and candidates) or row["component"] else "suspected",
         }
         lines.append(matched)
+        if row["catalog_url"].startswith("https://www.lcsc.com/product-detail/") and row["catalog_code"]:
+            url_code = row["catalog_url"].split("/product-detail/", 1)[1].split(".html", 1)[0]
+            if identity(url_code) != identity(row["catalog_code"]):
+                matched.update(status="choose", message="商品链接与编号不一致，请核对")
+                continue
         if row["deferred"]:
             matched.update(status="deferred", message="已暂缓")
             continue
         if row["component"] and not chosen:
-            matched["message"] = "所选档案不可用或与 C 编号冲突，请重新选料"
+            matched["message"] = "所选档案不可用或与商品资料有冲突，请核对后重新选料"
             continue
 
         new_part = row["new_part"]
@@ -220,12 +249,16 @@ def warehouse_locations(conn, warehouse):
 @app.get("/api/warehouses/{warehouse}/intake-candidates")
 def live_candidates(warehouse: int, q: str = Query(default="", max_length=300),
                     code: str = Query(default="", pattern=r"^(?:[Cc][0-9]+)?$", max_length=32),
+                    model: str = Query(default="", max_length=160),
+                    manufacturer: str = Query(default="", max_length=120),
+                    footprint: str = Query(default="", max_length=80),
                     credentials=Depends(bearer)):
     with db() as conn:
         membership(conn, warehouse, account(conn, credentials))
-        if not q.strip() and not code:
+        if not q.strip() and not code and not model:
             return {"items": [], "count": 0}
-        parts = search_components(q, warehouse_components(conn, warehouse), {"catalog_code": code} if code else None)
+        product = {"model": model, "manufacturer": manufacturer, "footprint": footprint} if any((model, manufacturer, footprint)) else None
+        parts = product_candidates(q, warehouse_components(conn, warehouse), code, product)
         return {"items": candidate_details(parts, stock_locations(conn, warehouse, warehouse_locations(conn, warehouse))),
                 "count": len(parts)}
 

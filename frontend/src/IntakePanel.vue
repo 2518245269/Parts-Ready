@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import LcscPanel from './LcscPanel.vue'
+import type { LcscProduct } from './lcscProduct'
 
 type Request = <T>(path: string, method?: string, payload?: unknown) => Promise<T>
 type Location = { id: number; name: string }
@@ -19,6 +21,7 @@ type Row = {
   line: number; description: string; raw_quantity: string; quantity: number | ''; location: number | ''
   location_text: string; catalog_code: string; catalog_url: string; component: number | ''; new_part: NewPart | null
   deferred: boolean
+  product?: Omit<LcscProduct, 'catalog_code' | 'catalog_url'> | null
 }
 type Posted = { receipt: string; name: string; component: string; quantity: number; location_name: string }
 type Draft = { id: string; version: number; state: 'open' | 'closed' | 'cancelled'; rows: Row[]; completed: Record<number, Posted> }
@@ -81,7 +84,7 @@ const pendingOther = computed(() => pendingRows.value.filter(row => {
 const readyRows = computed(() => pendingRows.value.filter(row => ready.has(results.value.get(row.line)?.status || '')))
 const liveQuery = computed(() => {
   const row = mode.value === 'single' && !preview.value ? pendingRows.value[0] : undefined
-  return row ? { description: row.description, code: row.catalog_code } : undefined
+  return row ? { description: row.description, code: row.catalog_code, product: row.product } : undefined
 })
 const sections = computed(() => [
   { name: '待选', rows: needsDecision.value },
@@ -210,9 +213,30 @@ function applyDefault() {
 function prepareNew(row: Row) {
   row.component = ''
   row.new_part = {
-    name: row.description.slice(0, 120), sku: '', kind: 'standard', catalog_code: null,
-    catalog_url: '', manufacturer: '', model: '', footprint: '', specs: '', drawing: '', supplier: '',
+    name: row.product?.name || row.description.slice(0, 120), sku: '', kind: 'standard', catalog_code: null,
+    catalog_url: '', manufacturer: row.product?.manufacturer || '', model: row.product?.model || '',
+    footprint: row.product?.footprint || '', specs: '', drawing: '', supplier: '',
   }
+}
+
+function addProduct(product: LcscProduct) {
+  const { catalog_code, catalog_url, ...fields } = product
+  let row = pendingRows.value.find(item => !item.description && !item.component && !item.new_part && !item.catalog_code && !item.product)
+  if (!row) {
+    if (rows.value.length >= 250) {
+      error.value = '草稿已达 250 行，请另开一份草稿'
+      return
+    }
+    rows.value.push(blank(nextLine()))
+    row = rows.value[rows.value.length - 1]
+    if (pendingRows.value.length > 1) mode.value = 'batch'
+  }
+  row.description = fields.name || fields.model || catalog_code
+  row.catalog_code = catalog_code
+  row.catalog_url = catalog_url
+  row.product = fields
+  row.deferred = false
+  void run(savePreview)
 }
 
 function selectPart(row: Row, id: number | '') {
@@ -251,7 +275,8 @@ watch(liveQuery, (query, _, onCleanup) => {
   const timer = window.setTimeout(async () => {
     try {
       const found = await props.request<typeof live.value>(`/warehouses/${props.warehouse}/intake-candidates?` +
-        new URLSearchParams({ q: query.description, code: query.code }))
+        new URLSearchParams({ q: query.description, code: query.code, model: query.product?.model || '',
+          manufacturer: query.product?.manufacturer || '', footprint: query.product?.footprint || '' }))
       if (active) live.value = found
     } catch (failure) {
       if (active) error.value = failure instanceof Error ? failure.message : '搜索失败'
@@ -321,6 +346,7 @@ async function cancel() {
         <button v-if="editable" type="button" class="secondary" @click="start">新草稿</button>
       </div>
       <template v-if="editableDraft">
+        <LcscPanel @add="addProduct" />
         <div class="intake-modes actions" aria-label="入库录入方式">
           <button type="button" :class="{ secondary: mode !== 'single' }" :aria-pressed="mode === 'single'" @click="changeMode('single')">单件快加</button>
           <button type="button" :class="{ secondary: mode !== 'batch' }" :aria-pressed="mode === 'batch'" @click="changeMode('batch')">批量入库</button>
@@ -376,6 +402,7 @@ async function cancel() {
                 <a v-if="row.description || row.catalog_code" :href="marketplace(row.catalog_code || row.description)" target="_blank" rel="noopener noreferrer">查立创商城</a>
                 <button v-if="!row.new_part" type="button" class="secondary" @click="prepareNew(row)">拟新建元件</button>
               </div>
+              <p v-if="row.product">{{ [row.product.model, row.product.manufacturer, row.product.footprint, row.catalog_code].filter(Boolean).join(' · ') }}</p>
               <p v-if="results.get(row.line)?.message" class="line-warning">{{ results.get(row.line)?.message }}</p>
               <details v-if="displayedCandidates(row.line).length" :open="!preview || results.get(row.line)?.status === 'choose'">
                 <summary>本仓候选（{{ results.get(row.line)?.candidate_count ?? live.count }}）</summary>

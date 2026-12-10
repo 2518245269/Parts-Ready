@@ -110,6 +110,16 @@ def component_match(query, component, source=None):
         if not value:
             continue
         actual = identity(component.get(key))
+        if key == "manufacturer":
+            brand_value, brand_actual = value.split("(", 1)[0].strip(), actual.split("(", 1)[0].strip()
+            if brand_value and brand_value == brand_actual:
+                value = actual
+        if key == "footprint":
+            def substrate(label):
+                return re.sub(r"[,，\s]+", "", label.replace("through hole", "插件"))
+
+            if actual and substrate(value) == substrate(actual):
+                value = actual
         relation = footprint_relation(value, actual) if key == "footprint" and actual else None
         if value == actual or relation == "equal":
             evidence.add(key)

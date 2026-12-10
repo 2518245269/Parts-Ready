@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$Client,
     [string]$Service = 'http://127.0.0.1:18768',
     [switch]$BundledService,
-    [switch]$Recovery
+    [switch]$Recovery,
+    [switch]$Lcsc
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,10 +59,13 @@ function Click($Name) {
     } $Name
     $invoke = $null
     $toggle = $null
+    $expand = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
         $invoke.Invoke()
     } elseif ($element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
         $toggle.Toggle()
+    } elseif ($element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+        $expand.Expand()
     } else {
         $element.SetFocus()
         [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
@@ -129,9 +133,9 @@ $clientPath = (Resolve-Path -LiteralPath $Client).Path
 $ownedService = Join-Path (Split-Path -Parent $clientPath) 'service/Inventory.LocalService.exe'
 if ($Recovery) {
     $fixtureDirectory = Split-Path -Parent $clientPath
-    $Service = 'http://127.0.0.1:8768'
-    if (Get-NetTCPConnection -LocalPort 8767,8768 -State Listen -ErrorAction SilentlyContinue) {
-        throw 'Recovery test needs ports 8767 and 8768'
+    $Service = 'http://127.0.0.1:8770'
+    if (Get-NetTCPConnection -LocalPort 8769,8770 -State Listen -ErrorAction SilentlyContinue) {
+        throw 'Recovery test needs ports 8769 and 8770'
     }
     & ./.venv/Scripts/python.exe tests/upgrade_fixture.py $fixtureDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Recovery fixture failed' }
@@ -187,7 +191,7 @@ try {
         Check-Text '24 件'
         Check-Text '原始流水'
         Click '检查更新'
-        Check-Text '当前版本 0.3.1'
+        Check-Text '当前版本 0.3.2'
         Fill '更新源地址' 'http://updates.example.test/windows.json'
         Click '检查新版本'
         Check-Text '更新源须使用 HTTPS'
@@ -263,6 +267,30 @@ $null = Request "$route/stock-movements" 'POST' @{
     Click '确认领料'
     Check-Text '已入账'
     Check-Balance 34
+    if ($Lcsc) {
+        Click '到货入库'
+        Click '立创商城选料'
+        Click '在软件内打开立创商城'
+        $marketDialog = Find-Element { $_.Current.Name -eq '立创商城 · 选料' -and $_.Current.ProcessId -eq $process.Id } '立创商城窗口' $automation::RootElement
+        $null = Find-Element { $_.Current.Name -eq '带回已复制的商品' } '商城带回按钮' $marketDialog
+        $marketDialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        $copied = @('名称：1x2P 间距:2.54mm 方针 直插', '型号：B-2100S02P-A110', '品牌：Ckmtw(灿科盟)', '封装：插件,P=2.54mm', '编号：C124375')
+        Fill '粘贴立创商品信息' ($copied -join [Environment]::NewLine)
+        Click '识别商品信息'
+        Check-Text 'B-2100S02P-A110'
+        Click '加入入库草稿'
+        Check-Text '疑似新件'
+        Click '拟新建元件'
+        Click '增加一件'
+        Click '更新预览'
+        Click '确认这 1 种、1 件'
+        Check-Text '已入库 1 件'
+        $verified = (Request "$route/components?q=C124375").items[0]
+        if ($verified.model -ne 'B-2100S02P-A110' -or $verified.quantity -ne 1) {
+            throw 'Expected the copied manufacturer part to be stocked once'
+        }
+        Write-Output 'Windows LCSC acceptance passed: paste, draft and stock confirmation'
+    }
     Write-Output 'Windows UI acceptance passed: login, batch 25 from 12 to 37, pending lines, marketplace link, live single arrival +2 and BOM issue -5'
 } catch {
     if ($script:Window) {
