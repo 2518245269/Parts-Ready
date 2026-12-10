@@ -5,11 +5,11 @@
 1. 安装后启动，确认标题为“元件库存与选型助手”，并显示相应平台名。
 2. 点击“测试连接”，确认界面显示 HTTP 200。默认访问 NuGet 公共 HTTPS 索引，也可填写开启跨域访问的 HTTPS 测试服务地址。
 3. 点击“选择 CSV 或 XLSX 文件”，从系统选择器打开 [minimum-bom.csv](../tests/fixtures/minimum-bom.csv)。确认显示文件名、字节数及 CSV 原文。iPhone 先将样例保存到“文件”。
-4. 记录设备型号、系统版本、安装包大小、三项结果和失败信息。阶段 5 的账号、共享库存和性能验收见 README。
+4. 记录设备型号、系统版本、安装包大小、三项结果和失败信息。Windows 版本功能见 README。
 
 ## Windows
 
-Windows 0.3.0 提供安装包和项目内直接启动入口。安装向导可选择目录。安装后从开始菜单打开 **Component Inventory**，首次使用在应用中注册。客户端和仓库服务都包含在包内，运行依赖 .NET Framework 4.8 与 WebView2 Evergreen Runtime。
+Windows 0.3.0 提供[安装包](../artifacts/ComponentInventory-0.3.0-win-x64.msi)和[项目内直接启动入口](../artifacts/ComponentInventory-0.3.0-win-x64/Inventory.Build.exe)。安装向导可选择目录。安装后从开始菜单打开 **Component Inventory**，首次使用在应用中注册。客户端和仓库服务都包含在包内，运行依赖 .NET Framework 4.8 与 WebView2 Evergreen Runtime。
 
 构建使用 Windows 自带的 .NET Framework 编译器、WiX CLI 5.0.2、WiX UI 扩展、PowerShell 7 和 Python。以下示例通过 .NET SDK 安装 WiX CLI。[.NET SDK 下载](https://dotnet.microsoft.com/download) · [WebView2 Runtime 部署](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
 
@@ -31,7 +31,7 @@ MSI 为当前用户安装。开始菜单打开 **Component Inventory**。测试�
 
 #### 0.3.1 开发版接回旧仓库
 
-从项目内开发版启动。登录页选择“仓库服务设置” → “旧版工作区仓库” → “保存并返回登录”，输入原用户名和密码。切回“Windows 本机仓库”可进入 0.3.0 存入用户目录的数据。远程仓库继续使用原来的 HTTPS 地址。两个本机库各自保留。开发版通过 8767 和 8768 连接原数据文件，与原来的 8765、8766 服务并存。首次升级旧库或当前库前，开发版会在用户配置目录的 `backups` 下保存 SQLite 快照。
+从[项目内开发版](../artifacts/windows-dev/0.3.1/Inventory.Build.exe)启动。登录页选择“仓库服务设置” → “旧版工作区仓库” → “保存并返回登录”，输入原用户名和密码。切回“Windows 本机仓库”可进入 0.3.0 存入用户目录的数据。远程仓库继续使用原来的 HTTPS 地址。两个本机库各自保留。开发版通过 8767 和 8768 连接原数据文件，与原来的 8765、8766 服务并存。首次升级旧库或当前库前，开发版会在用户配置目录的 `backups` 下保存 SQLite 快照。
 
 ```powershell
 ./clients/windows/build.ps1 -Version 0.3.1 -SkipInstaller `
@@ -88,7 +88,7 @@ inventory.example.org {
 
 ## Android
 
-可试装 0.3.0 Android 调试 APK。首次打开后，在登录页下方设置共享仓库的 HTTPS 地址，随后用已有账号登录或注册。
+可试装 [0.3.0 Android 调试 APK](../artifacts/ComponentInventory-0.3.0-android-debug.apk)。首次打开后，在登录页下方设置共享仓库的 HTTPS 地址，随后用已有账号登录或注册。
 
 安装 JDK 21、Android SDK Platform 36、Build-Tools 35.0.0 和 Platform-Tools。命令行构建时将 `JAVA_HOME` 指向 JDK 根目录，将 `ANDROID_HOME` 指向 SDK 根目录，并让 `adb` 可从终端运行。手机需启用 USB 调试并在屏幕上授权连接。[Capacitor Android 环境](https://capacitorjs.com/docs/v8/getting-started/environment-setup) · [Android 调试桥](https://developer.android.com/tools/adb)
 

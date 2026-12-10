@@ -7,3 +7,19 @@ __pycache__/
 *.sqlite3*
 clients/android/local.properties
 .DS_Store
+
+# Local state and generated release work
+/data/
+/backups/
+.env
+.env.*
+!.env.example
+*.log
+*.tmp
+*.bak
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.pem
+Thumbs.db
