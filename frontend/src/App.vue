@@ -9,8 +9,9 @@ import { verifyService } from './serviceIdentity'
 import { startUpdateChecks, updateHost, updateReminder } from './windowsUpdate'
 
 type Role = 'owner' | 'editor' | 'reader'
-type Warehouse = { id: number; name: string; role: Role; revision?: number; updated_ms?: number }
-type Member = { id: number; username: string; role: Role }
+type Warehouse = { id: number; name: string; role: Role; manager?: boolean; revision?: number; updated_ms?: number }
+type Account = { id: number; username: string }
+type Member = Account & { role: Role; manager: boolean }
 type Invite = { code: string; role: Role; expires: number }
 type Session = { token: string; username: string }
 type LoginProfile = { origin: string; username: string; anchor?: string; serviceKey?: string; boxes?: (Warehouse & { used: number })[] }
@@ -28,7 +29,7 @@ const bundled = 'http://127.0.0.1:8766'
 const previous = 'http://127.0.0.1:8765'
 const localCurrent = development ? `http://127.0.0.1:${development.current}` : servicePort ? `http://127.0.0.1:${servicePort}` : bundled
 const localPrevious = development ? `http://127.0.0.1:${development.previous}` : previous
-const defaultApiOrigin = import.meta.env.VITE_INVENTORY_API_ORIGIN || (windows ? localCurrent : previous)
+const defaultApiOrigin = windows ? localCurrent : previous
 const savedOrigin = localStorage.getItem('inventory.api-origin')
 function runtimeOrigin(origin: string) {
   if (windows && [bundled, 'http://127.0.0.1:8767', 'http://127.0.0.1:8769', localCurrent].includes(origin)) return localCurrent
@@ -68,6 +69,7 @@ const warehouseTab = ref<'inventory' | 'intake' | 'members' | 'bom'>('inventory'
 const intakeSku = ref('')
 const members = ref<Member[]>([])
 const invites = ref<Invite[]>([])
+const blacklist = ref<Account[]>([])
 const warehouseName = ref('')
 const inviteCode = ref('')
 const preview = ref<Warehouse>()
@@ -269,6 +271,7 @@ async function showWarehouse(id?: number) {
   selected.value = undefined
   members.value = []
   invites.value = []
+  blacklist.value = []
   if (id === undefined) return
   const detail = await request<Warehouse>(`/warehouses/${id}`)
   selected.value = detail
@@ -277,14 +280,18 @@ async function showWarehouse(id?: number) {
     const box = profiles.value.find(p => profileKey(p) === currentProfile.value)?.boxes?.find(w => w.id === id)
     if (box) { box.used = Date.now(); persistProfiles() }
   }
-  if (detail.role === 'owner') {
-    const [memberList, inviteList] = await Promise.all([
-      request<Member[]>(`/warehouses/${id}/members`),
-      request<Invite[]>(`/warehouses/${id}/invites`),
-    ])
-    members.value = memberList
-    invites.value = inviteList
-  }
+  const owner = detail.role === 'owner'
+  const [memberList, inviteList, blocked] = await Promise.all([
+    owner || detail.manager ? request<Member[]>(`/warehouses/${id}/members`) : [],
+    owner ? request<Invite[]>(`/warehouses/${id}/invites`) : [],
+    owner ? request<Account[]>(`/warehouses/${id}/blacklist`).catch(cause => {
+      if (cause instanceof RequestError && cause.status === 404) return []
+      throw cause
+    }) : [],
+  ])
+  members.value = memberList
+  invites.value = inviteList
+  blacklist.value = blocked
 }
 
 async function reload(id = selected.value?.id) {
@@ -312,7 +319,10 @@ function signIn(register = false) {
       if (cause instanceof RequestError && cause.status === 401) {
         throw new Error(`当前连接「${serviceName.value}」。请核对原密码；升级后也可以在仓库服务设置中选择原来的服务。`)
       }
-      if (register && cause instanceof RequestError && cause.status === 409) registration.value = false
+      if (register && cause instanceof RequestError && cause.status === 409) {
+        password.value = ''
+        throw new Error('此服务器已注册该用户名。请返回登录使用原账号，或换一个用户名注册。')
+      }
       throw cause
     }
     localStorage.setItem('inventory.api-origin', apiOrigin.value)
@@ -406,6 +416,11 @@ function updateRole(member: Member, event: Event) {
   const role = select.value
   select.value = member.role
   update(`${selectedPath.value}/members/${member.id}`, 'PATCH', '成员角色已更新', { role })
+}
+
+function toggleManager(member: Member) {
+  update(`${selectedPath.value}/members/${member.id}`, 'PATCH',
+    member.manager ? '已撤销管理员权限' : '已授予管理员权限', { role: member.role, manager: !member.manager })
 }
 
 function confirmUpdate(prompt: string, path: string, method: string, message: string) {
@@ -539,11 +554,10 @@ function confirmUpdate(prompt: string, path: string, method: string, message: st
         <template v-else>
         <section>
           <h2>仓库概况</h2>
-          <p>我的角色 · {{ roles[selected.role] }}</p>
+          <p>我的角色 · {{ roles[selected.role] }}{{ selected.role !== 'owner' && selected.manager ? ' · 管理员' : '' }}</p>
           <button v-if="selected.role !== 'owner'" class="secondary" @click="confirmUpdate('确定退出这个仓库？', selectedPath + '/membership', 'DELETE', '已退出仓库')">退出仓库</button>
         </section>
-        <template v-if="selected.role === 'owner'">
-          <section>
+          <section v-if="selected.role === 'owner'">
             <h2>邀请成员</h2>
             <form class="actions invite-form" @submit.prevent="createInvite">
               <small>新成员先获得只读权限。邀请码有效一小时，可使用一次。</small>
@@ -556,23 +570,37 @@ function confirmUpdate(prompt: string, path: string, method: string, message: st
               </li>
             </ul>
           </section>
-          <section>
+          <section v-if="selected.role === 'owner' || selected.manager">
             <h2>仓库成员</h2>
             <ul class="records">
               <li v-for="member in members" :key="member.id">
                 <strong>{{ member.username }}</strong>
                 <span v-if="member.role === 'owner'">所有者</span>
-                <div v-else class="actions">
+                <div v-else-if="selected.role === 'owner' || !member.manager" class="actions">
                   <select :value="member.role" :aria-label="member.username + ' 的角色'" @change="updateRole(member, $event)">
                     <option value="editor">可编辑成员</option><option value="reader">只读成员</option>
                   </select>
-                  <button class="secondary" @click="confirmUpdate('确定转交仓库所有权？', selectedPath + '/transfer/' + member.id, 'POST', '所有权已转交')">转交所有权</button>
-                  <button class="secondary" @click="confirmUpdate('确定移除这个成员？', selectedPath + '/members/' + member.id, 'DELETE', '成员已移除')">移除</button>
+                  <template v-if="selected.role === 'owner'">
+                    <button v-if="member.role === 'editor'" class="secondary" @click="toggleManager(member)">{{ member.manager ? '撤销管理员' : '设为管理员' }}</button>
+                    <button class="secondary" @click="confirmUpdate('确定转交仓库所有权？', selectedPath + '/transfer/' + member.id, 'POST', '所有权已转交')">转交所有权</button>
+                    <button class="secondary" @click="confirmUpdate('确定移除这个成员？', selectedPath + '/members/' + member.id, 'DELETE', '成员已移除')">移除</button>
+                    <button v-if="selected.manager" class="secondary" @click="confirmUpdate('拉黑后将移除该成员，并禁止该账号重新加入。确定继续？', selectedPath + '/blacklist/' + member.id, 'POST', '成员已拉黑')">拉黑</button>
+                  </template>
                 </div>
+                <span v-if="member.role !== 'owner' && member.manager">管理员</span>
               </li>
             </ul>
           </section>
-        </template>
+          <section v-if="selected.role === 'owner' && selected.manager">
+            <h2>仓库黑名单</h2>
+            <p v-if="!blacklist.length">暂无拉黑账号。</p>
+            <ul v-else class="records">
+              <li v-for="account in blacklist" :key="account.id">
+                <strong>{{ account.username }}</strong>
+                <button class="secondary" @click="confirmUpdate('解除拉黑后，该账号可凭邀请码重新加入。确定继续？', selectedPath + '/blacklist/' + account.id, 'DELETE', '已解除拉黑')">解除拉黑</button>
+              </li>
+            </ul>
+          </section>
         </template>
       </article>
       <article v-else>

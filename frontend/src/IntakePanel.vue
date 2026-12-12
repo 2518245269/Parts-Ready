@@ -29,7 +29,7 @@ type Row = {
   market_entry?: string | null
 }
 type Posted = { receipt: string; name: string; component: string; quantity: number; location_name: string }
-type Draft = { id: string; version: number; state: 'open' | 'closed' | 'cancelled'; rows: Row[]; completed: Record<number, Posted> }
+type Draft = { id: string; version: number; state: 'open' | 'closed' | 'cancelled'; title?: string; rows: Row[]; completed: Record<number, Posted> }
 type DraftSummary = Pick<Draft, 'id' | 'version' | 'state'> & {
   updated: number; title?: string; row_count?: number; posted_count?: number; local?: boolean
 }
@@ -73,6 +73,8 @@ const localSaved = ref(false)
 const storageError = ref('')
 const conflict = ref<Draft>()
 const showHistory = ref(false)
+const naming = ref<'create' | 'rename'>()
+const draftTitle = ref('')
 const journalKey = `inventory.intake-drafts:${props.workspaceKey}`
 const activeKey = `${journalKey}:active`
 const journal = ref<Record<string, LocalDraft>>(loadJournal())
@@ -96,7 +98,7 @@ const visibleDrafts = computed(() => {
   for (const entry of Object.values(journal.value)) {
     const id = entry.draft.id
     all.set(id, { id, version: entry.draft.version, state: 'open', updated: entry.updated / 1000,
-      title: all.get(id)?.title || entry.rows.find(row => row.description.trim())?.description || entry.paste.split('\n')[0]?.slice(0, 80),
+      title: all.get(id)?.title || entry.draft.title || entry.rows.find(row => row.description.trim())?.description || entry.paste.split('\n')[0]?.slice(0, 80),
       row_count: entry.rows.filter(rowHasContent).length, posted_count: Object.keys(entry.draft.completed).length,
       local: !all.has(id) || entry.pending || Boolean(entry.paste.trim()) })
   }
@@ -314,6 +316,7 @@ onUnmounted(() => { window.clearInterval(refreshTimer); listRequest++ })
 
 function start() {
   leaveDraft()
+  naming.value = undefined
   adjusting = true
   draft.value = { id: crypto.randomUUID(), version: 0, state: 'open', rows: [], completed: {} }
   defaultLocation.value = initialLocation()
@@ -445,7 +448,35 @@ function sameRows(left: Row[], right: Row[]) {
 }
 
 function openSaved(target: string) {
+  naming.value = undefined
   void run(() => restoreDraft(target))
+}
+
+function nameDraft(action: 'create' | 'rename') {
+  naming.value = action
+  draftTitle.value = action === 'rename' ? draft.value?.title || '' : ''
+}
+
+async function saveDraftName() {
+  const title = draftTitle.value.trim()
+  if (!title) return
+  const current = draft.value
+  if (naming.value === 'create') {
+    const created = await props.request<Draft>(base, 'POST', { title })
+    start()
+    mode.value = 'batch'
+    applyDraft(created)
+  } else if (naming.value === 'rename' && current?.version && current.state === 'open' && !conflict.value) {
+    const renamed = await props.request<Draft>(`${base}/${current.id}`, 'PATCH', { title, version: current.version })
+    draft.value = renamed
+    preview.value = undefined
+    previewPayload.value = ''
+    attempted = ''
+    checkpoint()
+  } else return
+  naming.value = undefined
+  await loadDrafts()
+  notice.value = '草稿名称已保存'
 }
 
 function useRemote(copyEdits: boolean) {
@@ -780,9 +811,17 @@ function removeRow(row: Row) {
     <fieldset :disabled="busy">
       <div class="actions">
         <button v-if="editable" type="button" class="secondary" @click="start">新草稿</button>
+        <button v-if="editable" type="button" class="secondary" @click="nameDraft('create')">新建命名草稿</button>
+        <button v-if="editableDraft && draft?.version && !conflict" type="button" class="secondary" @click="nameDraft('rename')">重命名当前草稿</button>
         <button v-if="editableDraft && !conflict" type="button" class="secondary" :disabled="!rows.some(rowHasContent) && !paste.trim()" @click="run(saveToDraft)">保存到草稿</button>
         <small v-if="editableDraft && localSaved">{{ payload === synced && !paste.trim() ? '已自动保存到仓库草稿' : '已自动保存到本机草稿' }}</small>
       </div>
+      <form v-if="naming && (naming === 'create' || !conflict)" class="actions" @submit.prevent="run(saveDraftName)">
+        <label>草稿名称<input v-model.trim="draftTitle" required maxlength="100" /></label>
+        <button :disabled="!draftTitle">保存名称</button>
+        <button type="button" class="secondary" @click="naming = undefined">取消</button>
+      </form>
+      <p v-if="draft?.title">当前草稿 · {{ draft.title }}</p>
       <p v-if="storageError" class="notice error" role="alert">{{ storageError }}</p>
       <details class="intake-links" open>
         <summary>入库草稿</summary>

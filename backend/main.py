@@ -238,7 +238,8 @@ def create_warehouse(form: WarehouseName, credentials=Depends(bearer)):
 @app.get("/api/warehouses/{warehouse}")
 def warehouse_detail(warehouse: int, credentials=Depends(bearer)):
     with db() as conn:
-        return membership(conn, warehouse, account(conn, credentials))
+        user = account(conn, credentials)
+        return {**membership(conn, warehouse, user), "manager": manages(conn, warehouse, user)}
 
 
 @app.get("/api/warehouses/{warehouse}/members")
@@ -347,8 +348,8 @@ def change_role(warehouse: int, member: int, form: RoleChange, credentials=Depen
         require_manager(conn, warehouse, actor)
         if membership(conn, warehouse, member)["role"] == "owner":
             raise HTTPException(409, "请通过转交所有权更换所有者")
-        if membership(conn, warehouse, actor)["role"] != "owner" and manages(conn, warehouse, member):
-            raise HTTPException(403, "请由仓库所有者调整现有管理员")
+        if membership(conn, warehouse, actor)["role"] != "owner" and (form.manager is not None or manages(conn, warehouse, member)):
+            raise HTTPException(403, "请由仓库所有者设置或调整管理员")
         conn.execute("UPDATE members SET role = ? WHERE warehouse = ? AND account = ?", (form.role, warehouse, member))
         if form.role == "reader" or form.manager is False:
             conn.execute("DELETE FROM warehouse_managers WHERE warehouse = ? AND account = ?", (warehouse, member))
