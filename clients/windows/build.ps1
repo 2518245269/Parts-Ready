@@ -6,6 +6,7 @@ param(
     [switch]$Acceptance,
     [switch]$AlsoAcceptance,
     [string]$PortableDirectory,
+    [string]$PortableArchive,
     [switch]$SkipInstaller,
     [string]$LegacyDatabase
 )
@@ -40,8 +41,9 @@ try {
     $publish = (New-Item -ItemType Directory -Path (Join-Path $staging ([guid]::NewGuid().ToString()))).FullName
     try {
         & $compiler /nologo /optimize+ /codepage:65001 /platform:x64 /target:winexe "/out:$publish/Inventory.Build.exe" `
-            /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$core" "/reference:$forms" `
-            (Join-Path $PSScriptRoot 'Program.cs')
+            /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Security.dll "/reference:$core" "/reference:$forms" `
+            /reference:System.Net.Http.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll `
+            (Join-Path $PSScriptRoot 'Program.cs') (Join-Path $PSScriptRoot 'PortableUpdate.cs')
         Copy-Item -LiteralPath $core, $forms, $loader -Destination $publish
         Copy-Item -LiteralPath (Join-Path $root 'frontend/dist') -Destination (Join-Path $publish 'wwwroot') -Recurse
         if ($DevelopmentDirectory) {
@@ -62,13 +64,24 @@ try {
         if ((Split-Path -Parent $resolvedServiceBuild) -eq $publish) {
             Remove-Item -LiteralPath $resolvedServiceBuild -Recurse -Force
         }
-        if ($PortableDirectory) {
+        if ($PortableDirectory -or $PortableArchive) {
+            if ($PortableArchive -and $LegacyDatabase) { throw 'A public portable archive cannot contain a development database path.' }
+            & $compiler /nologo /optimize+ /codepage:65001 /platform:x64 /target:winexe "/out:$publish/Inventory.Update.exe" `
+                /reference:System.Windows.Forms.dll /reference:System.Net.Http.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll `
+                (Join-Path $PSScriptRoot 'UpdateInstaller.cs') (Join-Path $PSScriptRoot 'PortableUpdate.cs')
+            Set-Content -LiteralPath (Join-Path $publish 'portable-update.version') -Value $Version -Encoding ascii
             if ($LegacyDatabase) {
                 $legacy = [IO.Path]::GetFullPath($LegacyDatabase)
                 Set-Content -LiteralPath (Join-Path $publish 'development-legacy-database.txt') -Value $legacy -Encoding utf8
             }
-            $destination = (New-Item -ItemType Directory -Path $PortableDirectory).FullName
-            Copy-Item -Path (Join-Path $publish '*') -Destination $destination -Recurse
+            if ($PortableDirectory) {
+                $destination = (New-Item -ItemType Directory -Path $PortableDirectory).FullName
+                Copy-Item -Path (Join-Path $publish '*') -Destination $destination -Recurse
+            }
+            if ($PortableArchive) {
+                Compress-Archive -Path (Join-Path $publish '*') -DestinationPath $PortableArchive
+            }
+            Remove-Item -LiteralPath (Join-Path $publish 'portable-update.version'), (Join-Path $publish 'Inventory.Update.exe')
             if ($LegacyDatabase) {
                 Remove-Item -LiteralPath (Join-Path $publish 'development-legacy-database.txt')
             }

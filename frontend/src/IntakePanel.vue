@@ -96,7 +96,7 @@ const visibleDrafts = computed(() => {
   for (const entry of Object.values(journal.value)) {
     const id = entry.draft.id
     all.set(id, { id, version: entry.draft.version, state: 'open', updated: entry.updated / 1000,
-      title: entry.rows.find(row => row.description.trim())?.description || entry.paste.split('\n')[0]?.slice(0, 80),
+      title: all.get(id)?.title || entry.rows.find(row => row.description.trim())?.description || entry.paste.split('\n')[0]?.slice(0, 80),
       row_count: entry.rows.filter(rowHasContent).length, posted_count: Object.keys(entry.draft.completed).length,
       local: !all.has(id) || entry.pending || Boolean(entry.paste.trim()) })
   }
@@ -282,9 +282,35 @@ async function run(action: () => Promise<void>) {
   }
 }
 
+let listRequest = 0
 async function loadDrafts() {
-  drafts.value = await props.request<DraftSummary[]>(base)
+  const ticket = ++listRequest
+  const items = await props.request<DraftSummary[]>(base)
+  if (ticket === listRequest) drafts.value = items
 }
+
+let polling = false
+let refreshTimer: number
+async function syncDrafts() {
+  if (polling || busy.value || document.hidden) return
+  polling = true
+  try {
+    await loadDrafts()
+    const current = draft.value
+    if (!current) return
+    const latest = drafts.value.find(item => item.id === current.id)
+    if (!latest || latest.version <= current.version || busy.value || conflict.value) return
+    const remote = await props.request<Draft>(`${base}/${current.id}`)
+    if (busy.value || conflict.value || draft.value?.id !== current.id || remote.version <= draft.value.version) return
+    preview.value = undefined
+    previewPayload.value = ''
+    if (payload.value !== synced.value || paste.value.trim()) conflict.value = remote
+    else applyDraft(remote)
+  } catch { /* The next refresh retries after the service reconnects. */ }
+  finally { polling = false }
+}
+onMounted(() => { refreshTimer = window.setInterval(syncDrafts, 5000) })
+onUnmounted(() => { window.clearInterval(refreshTimer); listRequest++ })
 
 function start() {
   leaveDraft()
@@ -758,8 +784,9 @@ function removeRow(row: Row) {
         <small v-if="editableDraft && localSaved">{{ payload === synced && !paste.trim() ? '已自动保存到仓库草稿' : '已自动保存到本机草稿' }}</small>
       </div>
       <p v-if="storageError" class="notice error" role="alert">{{ storageError }}</p>
-      <details class="intake-links">
+      <details class="intake-links" open>
         <summary>入库草稿</summary>
+        <button type="button" class="secondary" @click="run(loadDrafts)">刷新仓库草稿</button>
         <button type="button" class="secondary" @click="showHistory = !showHistory">{{ showHistory ? '查看待处理草稿' : '查看已结束草稿' }}</button>
         <p v-if="!visibleDrafts.length">这里还没有草稿。</p>
         <ul v-else class="records">

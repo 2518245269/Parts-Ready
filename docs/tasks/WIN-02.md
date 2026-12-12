@@ -2,6 +2,8 @@
 
 ## 0.3.6 正式更新与共享入库验收
 
+后续已完成实体第二台热点跨网同仓，以及 0.3.6／0.3.7 双客户端草稿同步和重复确认。常驻服务部署仍待启动。 [最新共享仓交接](SHARED-01.md)
+
 - **负责人和分支**　Codex，`codex/lcsc-location-sync`。正式更新源位于 `codex/windows-updates`，提交 `0073f7c`。
 - **在线更新**　构建时使用 `clients/windows/build.ps1 -Version 0.3.6 -SkipInstaller`。0.3.5 用正式 HTTPS 地址发现 0.3.6 并下载。客户端完成 SHA-256 校验，Windows 保存的 ZIP 也与清单一致（19,557,501 字节，SHA-256 `3a3198632084edbedb19d9054ae2d1cdd5fbf4c7925bec609d61a6fac63130fb`）。0.3.6 查更新显示已是最新版。[更新清单](https://raw.githubusercontent.com/2518245269/Parts-Ready/refs/heads/codex/windows-updates/windows.json)
 - **升级接续**　`tests/windows_flows.ps1 -BundledService -PreviousClient … -UpdateManifest … -DownloadedZip …`。两版使用同一个隔离数据库和 WebView2 配置。旧版创建账号、仓库及原始流水，入库 12 件，再保存 A3 的 9 件草稿。切换新版后用原账号登录，自动打开原仓，12 件和原流水仍在。恢复草稿、确认入库后 A3 余额为 21。测试用备用服务端口，避免干扰正在运行的本机仓库。

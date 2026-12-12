@@ -7,19 +7,19 @@ from uuid import uuid4
 
 from openpyxl import Workbook
 
-from warehouse_smoke import call, register
+from warehouse_smoke import add_member, call, register
 
 
 def main():
-    owner, editor, reader = (register()["token"] for _ in range(3))
+    editor_account, reader_account = register(), register()
+    owner, editor, reader = register()["token"], editor_account["token"], reader_account["token"]
     warehouse = call("/warehouses", 201, owner, "POST", {"name": "BOM 验收仓"})
     other = call("/warehouses", 201, owner, "POST", {"name": "告罄隔离仓"})
     home = f"/warehouses/{warehouse['id']}"
     remote = f"/warehouses/{other['id']}"
     bom = home + "/bom"
-    for token, role in ((editor, "editor"), (reader, "reader")):
-        invite = call(home + "/invites", 201, owner, "POST", {"role": role})
-        call("/invites/join", 200, token, "POST", {"code": invite["code"]})
+    add_member(home, owner, editor_account, editor=True)
+    add_member(home, owner, reader_account)
     a3, b2 = [call(home + "/locations", 201, owner, "POST", {"name": label})["id"] for label in ("A3", "B2")]
 
     def part(sku, path=home, **fields):

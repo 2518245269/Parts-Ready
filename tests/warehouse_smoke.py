@@ -33,6 +33,15 @@ def register():
     return call("/sessions", method="POST", body=credentials)
 
 
+def add_member(path, owner, user, editor=False):
+    invitation = call(path + "/invites", 201, owner, "POST", {"role": "reader"})
+    joined = call("/invites/join", 200, user["token"], "POST", {"code": invitation["code"]})
+    assert joined["role"] == "reader"
+    if editor:
+        member = next(m for m in call(path + "/members", token=owner) if m["username"] == user["username"])
+        call(f"{path}/members/{member['id']}", 200, owner, "PATCH", {"role": "editor"})
+
+
 def main():
     owner = register()["token"]
     reader = register()["token"]
@@ -45,8 +54,8 @@ def main():
     invite = call(path + "/invites", 201, owner, "POST", {"role": "reader", "hours": 1})
     body = {"code": invite["code"]}
     assert call("/invites/preview", 200, reader, "POST", body)["name"] == "电子实验室"
-    for _ in range(2):
-        assert call("/invites/join", 200, reader, "POST", body)["role"] == "reader"
+    assert len(body["code"]) == 6 and body["code"].isdigit()
+    assert call("/invites/join", 200, reader, "POST", body)["role"] == "reader"
     assert len(call("/warehouses", 200, reader)) == 2
     assert len(call(path + "/members", 200, owner)) == 2
     call(path + "/invites", 403, reader, "POST", {"role": "editor"})
@@ -57,12 +66,22 @@ def main():
     call(path, 404, reader)
     invite = call(path + "/invites", 201, owner, "POST", {"role": "editor"})
     call("/invites/join", 200, reader, "POST", {"code": invite["code"]})
-    member = next(m for m in call(path + "/members", 200, owner) if m["role"] == "editor")
+    member = next(m for m in call(path + "/members", 200, owner) if m["role"] == "reader")
     member_path = f"{path}/members/{member['id']}"
+    assert call(member_path, 200, owner, "PATCH", {"role": "editor", "manager": True})["manager"]
+    call(path + "/members", 200, reader)
     call(member_path, 200, owner, "PATCH", {"role": "reader"})
     assert call(path, 200, reader)["role"] == "reader"
     call(member_path, 204, owner, "DELETE")
     call(path, 404, reader)
+    invite = call(path + "/invites", 201, owner, "POST", {"role": "reader"})
+    call("/invites/join", 200, reader, "POST", {"code": invite["code"]})
+    block = f"{path}/blacklist/{member['id']}"
+    call(block, 204, owner, "POST")
+    call(path, 404, reader)
+    invite = call(path + "/invites", 201, owner, "POST", {"role": "reader"})
+    call("/invites/join", 403, reader, "POST", {"code": invite["code"]})
+    call(block, 204, owner, "DELETE")
     call("/invites/join", 200, reader, "POST", {"code": invite["code"]})
     call(f"{path}/transfer/{member['id']}", 200, owner, "POST")
     assert call(path, 200, reader)["role"] == "owner"

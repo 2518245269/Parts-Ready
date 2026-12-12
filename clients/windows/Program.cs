@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Diagnostics;
 using System.IO;
-using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -15,9 +17,14 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new InventoryWindow());
+        bool acquired;
+        using (var instance = new Mutex(true, PortableUpdate.InstanceName(AppContext.BaseDirectory), out acquired))
+        {
+            if (!acquired) return;
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new InventoryWindow());
+        }
     }
 }
 
@@ -26,6 +33,10 @@ internal sealed class InventoryWindow : Form
     internal const string AppHost = "inventory.localhost";
     private readonly WebView2 webView = new WebView2 { Dock = DockStyle.Fill };
     private readonly string legacyDatabase = ReadLegacyDatabase();
+    private readonly string installDirectory = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+    private readonly string updateReadyEvent = Environment.GetEnvironmentVariable(PortableUpdate.ReadyEvent);
+    private bool installingUpdate;
+    private bool localServiceReady;
 
     private static string ReadLegacyDatabase()
     {
@@ -35,6 +46,7 @@ internal sealed class InventoryWindow : Form
 
     public InventoryWindow()
     {
+        Environment.SetEnvironmentVariable(PortableUpdate.ReadyEvent, null);
         Text = "元件库存与选型助手";
         ClientSize = new Size(920, 720);
         MinimumSize = new Size(400, 520);
@@ -47,7 +59,8 @@ internal sealed class InventoryWindow : Form
         try
         {
             bool development = !String.IsNullOrEmpty(legacyDatabase);
-            await StartLocalService(development ? 8771 : 8766);
+            await StartLocalService(development ? 8771 : PortableUpdate.ServicePort);
+            if (!String.IsNullOrEmpty(updateReadyEvent)) localServiceReady = await PortableUpdate.ServiceListening(PortableUpdate.ServicePort);
             if (development && File.Exists(legacyDatabase))
                 await StartLocalService(8772, legacyDatabase);
             string profileDirectory = Path.Combine(
@@ -60,6 +73,14 @@ internal sealed class InventoryWindow : Form
             if (IsDisposed) return;
 
             CoreWebView2 core = webView.CoreWebView2;
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                "if (location.origin === 'https://inventory.localhost') window.inventoryCredentials = true;");
+            if (!development && PortableUpdate.ServicePort != 8766)
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                    "if (location.origin === 'https://inventory.localhost') window.inventoryServicePort = " + PortableUpdate.ServicePort + ";");
+            if (String.IsNullOrEmpty(updateReadyEvent) && PortableUpdate.Supported(installDirectory))
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                    "if (location.origin === 'https://inventory.localhost') window.inventoryCanInstallUpdate = true;");
             if (development)
             {
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(
@@ -97,10 +118,29 @@ internal sealed class InventoryWindow : Form
             {
                 Uri origin;
                 if (!Uri.TryCreate(message.Source, UriKind.Absolute, out origin) ||
-                    origin.Scheme != Uri.UriSchemeHttps || origin.Host != AppHost) return;
+                    origin.Scheme != Uri.UriSchemeHttps || origin.Host != AppHost || !origin.IsDefaultPort) return;
                 string value;
                 try { value = message.TryGetWebMessageAsString(); }
                 catch (ArgumentException) { return; }
+                if (value == "update.ready" && localServiceReady && !String.IsNullOrEmpty(updateReadyEvent))
+                {
+                    EventWaitHandle ready;
+                    if (EventWaitHandle.TryOpenExisting(updateReadyEvent, out ready))
+                        using (ready) ready.Set();
+                    if (PortableUpdate.Supported(installDirectory))
+                        core.ExecuteScriptAsync("window.inventoryCanInstallUpdate = true;");
+                    return;
+                }
+                if (value != null && value.StartsWith("update.install:", StringComparison.Ordinal))
+                {
+                    InstallUpdate(core, value);
+                    return;
+                }
+                if (value != null && value.StartsWith("credential:", StringComparison.Ordinal))
+                {
+                    HandleCredential(core, value);
+                    return;
+                }
                 if (String.IsNullOrEmpty(value) || !value.StartsWith("lcsc.open:", StringComparison.Ordinal) || value.Length > 1200) return;
                 string[] command = value.Split(new[] { ':' }, 5);
                 int capacity;
@@ -133,28 +173,87 @@ internal sealed class InventoryWindow : Form
         }
     }
 
-    private static async Task<bool> LocalServiceListening(int port)
+    private async void InstallUpdate(CoreWebView2 core, string command)
     {
-        using (TcpClient client = new TcpClient())
+        if (installingUpdate) return;
+        installingUpdate = true;
+        string working = PortableUpdate.TransactionDirectory(installDirectory);
+        bool handedOff = false;
+        try
         {
-            try
+            if (!PortableUpdate.Supported(installDirectory) || command.Length > 160)
+                throw new InvalidOperationException("此目录不支持自动安装，请下载便携 ZIP。");
+            await PortableUpdate.Prepare(installDirectory, working, command);
+            if (IsDisposed) return;
+            using (Process current = Process.GetCurrentProcess())
+            using (Process helper = Process.Start(PortableUpdate.StartInfo(Path.Combine(working, PortableUpdate.Helper),
+                PortableUpdate.Quote(installDirectory) + " " + current.Id))) { }
+            handedOff = true;
+            Close();
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed) core.PostWebMessageAsString("update.error:" + error.Message);
+        }
+        finally
+        {
+            installingUpdate = false;
+            if (!handedOff && Directory.Exists(working))
             {
-                Task connection = client.ConnectAsync("127.0.0.1", port);
-                if (await Task.WhenAny(connection, Task.Delay(400)) != connection) return false;
-                await connection;
-                return client.Connected;
+                try { Directory.Delete(working, true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
-            catch (SocketException)
+        }
+    }
+
+    private static void HandleCredential(CoreWebView2 core, string message)
+    {
+        if (message.Length > 8192) return;
+        string[] fields = message.Split(new[] { ':' }, 5);
+        Guid request;
+        if (fields.Length != 5 || !Guid.TryParse(fields[1], out request)) return;
+        string reply = "credential:" + fields[1] + ":";
+        try
+        {
+            byte[] key = Encoding.UTF8.GetBytes(Uri.UnescapeDataString(fields[3]));
+            string name;
+            using (var sha = SHA256.Create()) name = BitConverter.ToString(sha.ComputeHash(key)).Replace("-", "");
+            string directory = Path.Combine(core.Profile.ProfilePath, "PartsReadyCredentials");
+            string path = Path.Combine(directory, name);
+            string result = "";
+            if (fields[2] == "read")
             {
-                return false;
+                if (File.Exists(path)) result = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(path), key, DataProtectionScope.CurrentUser));
             }
+            else if (fields[2] == "delete") File.Delete(path);
+            else if (fields[2] == "write")
+            {
+                string password = Uri.UnescapeDataString(fields[4]);
+                if (password.Length < 12 || password.Length > 128) throw new ArgumentException();
+                Directory.CreateDirectory(directory);
+                string temporary = path + "." + request.ToString("N");
+                try
+                {
+                    File.WriteAllBytes(temporary, ProtectedData.Protect(Encoding.UTF8.GetBytes(password), key, DataProtectionScope.CurrentUser));
+                    if (File.Exists(path)) File.Replace(temporary, path, null);
+                    else File.Move(temporary, path);
+                }
+                finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            }
+            else return;
+            core.PostWebMessageAsString(reply + "ok:" + Uri.EscapeDataString(result));
+        }
+        catch (Exception)
+        {
+            core.PostWebMessageAsString(reply + "error:");
         }
     }
 
     private async Task StartLocalService(int port, string legacy = null)
     {
         string service = Path.Combine(AppContext.BaseDirectory, "service", "Inventory.LocalService.exe");
-        if (!File.Exists(service) || await LocalServiceListening(port)) return;
+        if (!File.Exists(service) || await PortableUpdate.ServiceListening(port)) return;
         try
         {
             var config = new ProcessStartInfo(service)
@@ -174,7 +273,7 @@ internal sealed class InventoryWindow : Form
             {
                 for (int attempt = 0; attempt < 25 && !child.HasExited; attempt++)
                 {
-                    if (await LocalServiceListening(port)) return;
+                    if (await PortableUpdate.ServiceListening(port)) return;
                     await Task.Delay(200);
                 }
             }

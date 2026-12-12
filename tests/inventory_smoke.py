@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
-from warehouse_smoke import call, register
+from warehouse_smoke import add_member, call, register
 
 
 def main():
@@ -13,9 +13,8 @@ def main():
     other = call("/warehouses", 201, owner_token, "POST", {"name": "另一仓"})
     path = f"/warehouses/{warehouse['id']}"
     other_path = f"/warehouses/{other['id']}"
-    for token, role in ((editor_token, "editor"), (reader_token, "reader")):
-        invite = call(path + "/invites", 201, owner_token, "POST", {"role": role})
-        call("/invites/join", 200, token, "POST", {"code": invite["code"]})
+    add_member(path, owner_token, editor, editor=True)
+    add_member(path, owner_token, reader)
 
     location = call(path + "/locations", 201, owner_token, "POST", {"name": "A柜-03抽-02格"})
     second = call(path + "/locations", 201, editor_token, "POST", {"name": "B格"})

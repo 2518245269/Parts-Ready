@@ -61,6 +61,16 @@ class IntakeCommand(BaseModel):
     version: int = Field(gt=0)
 
 
+class DraftName(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(min_length=1, max_length=100)
+
+
+class RenameDraft(DraftName, IntakeCommand):
+    pass
+
+
 class IntakeConfirm(IntakeCommand):
     operation_key: UUID
     snapshot: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -275,17 +285,39 @@ def live_candidates(warehouse: int, q: str = Query(default="", max_length=300),
 
 
 @app.get(PATH)
-def list_drafts(warehouse: int, credentials=Depends(bearer)):
+def list_drafts(warehouse: int, offset: int = Query(default=0, ge=0), credentials=Depends(bearer)):
     with db() as conn:
         membership(conn, warehouse, account(conn, credentials))
         return [dict(row) for row in conn.execute(
             "SELECT id, updated, state, version, json_array_length(rows) AS row_count, "
             "(SELECT count(*) FROM json_each(completed)) AS posted_count, "
-            "(SELECT json_extract(value, '$.description') FROM json_each(rows) "
-            "WHERE trim(COALESCE(json_extract(value, '$.description'), '')) != '' LIMIT 1) AS title "
+            "COALESCE(NULLIF(title, ''), (SELECT json_extract(value, '$.description') FROM json_each(rows) "
+            "WHERE trim(COALESCE(json_extract(value, '$.description'), '')) != '' LIMIT 1)) AS title "
             "FROM intake_drafts WHERE warehouse = ? AND state != 'cancelled' "
-            "ORDER BY updated DESC, rowid DESC LIMIT 50", (warehouse,)
+            "ORDER BY state = 'open' DESC, updated DESC, rowid DESC LIMIT 50 OFFSET ?", (warehouse, offset)
         )]
+
+
+@app.post(PATH, status_code=201)
+def create_named_draft(warehouse: int, form: DraftName, credentials=Depends(bearer)):
+    with db(write=True) as conn:
+        actor = stock_editor(conn, warehouse, credentials)
+        draft = str(uuid4())
+        conn.execute("INSERT INTO intake_drafts(id, warehouse, actor, updated, rows, title) VALUES (?, ?, ?, ?, '[]', ?)",
+                     (draft, warehouse, actor, int(time.time()), form.title))
+        return draft_details(get_draft(conn, warehouse, draft))
+
+
+@app.patch(PATH + "/{draft}")
+def rename_draft(warehouse: int, draft: UUID, form: RenameDraft, credentials=Depends(bearer)):
+    with db(write=True) as conn:
+        stock_editor(conn, warehouse, credentials)
+        saved = get_draft(conn, warehouse, draft)
+        check_version(saved, form.version)
+        if saved["title"] != form.title:
+            conn.execute("UPDATE intake_drafts SET title = ?, updated = ?, version = version + 1 WHERE id = ?",
+                         (form.title, int(time.time()), str(draft)))
+        return draft_details(get_draft(conn, warehouse, draft))
 
 
 def claimed_market_entries(conn, warehouse, entries):

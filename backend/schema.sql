@@ -3,6 +3,14 @@ CREATE TABLE IF NOT EXISTS accounts (
     username TEXT NOT NULL COLLATE NOCASE UNIQUE,
     password_hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS service_identity (
+    id INTEGER PRIMARY KEY CHECK(id=1), signing_key BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS warehouse_changes (
+    revision INTEGER PRIMARY KEY, warehouse INTEGER NOT NULL, changed_at INTEGER NOT NULL,
+    entity TEXT NOT NULL, action TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS changes_by_warehouse ON warehouse_changes(warehouse,revision);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     account INTEGER NOT NULL REFERENCES accounts(id),
@@ -19,6 +27,23 @@ CREATE TABLE IF NOT EXISTS members (
     PRIMARY KEY(warehouse, account)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS warehouse_owner ON members(warehouse) WHERE role = 'owner';
+CREATE TABLE IF NOT EXISTS warehouse_managers (
+    warehouse INTEGER NOT NULL,
+    account INTEGER NOT NULL,
+    PRIMARY KEY (warehouse, account),
+    FOREIGN KEY (warehouse, account) REFERENCES members(warehouse, account) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS warehouse_blacklist (
+    warehouse INTEGER NOT NULL REFERENCES warehouses(id),
+    account INTEGER NOT NULL REFERENCES accounts(id),
+    PRIMARY KEY (warehouse, account)
+);
+CREATE TABLE IF NOT EXISTS invite_attempts (
+    scope TEXT NOT NULL,
+    attempted INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS invite_attempts_scope ON invite_attempts(scope, attempted);
+CREATE INDEX IF NOT EXISTS invite_attempts_time ON invite_attempts(attempted);
 CREATE TABLE IF NOT EXISTS invites (
     code TEXT PRIMARY KEY,
     warehouse INTEGER NOT NULL REFERENCES warehouses(id),

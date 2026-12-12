@@ -3,6 +3,7 @@
 import logging
 import os
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -16,6 +17,17 @@ def main():
     logging.basicConfig(filename=base / "local-service.log", level=logging.WARNING, encoding="utf-8")
     try:
         source = Path(os.environ["INVENTORY_DB"])
+        if len(sys.argv) == 3 and sys.argv[1] in ("--update-backup", "--update-restore"):
+            snapshot = Path(sys.argv[2])
+            if sys.argv[1] == "--update-backup":
+                from backend.backup import backup
+
+                backup(source, snapshot)
+            else:
+                with closing(sqlite3.connect(snapshot.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as saved:
+                    with closing(sqlite3.connect(source)) as live:
+                        saved.backup(live)
+            return
         legacy_recovery = os.environ.get("INVENTORY_LEGACY_BACKUP") == "1"
         if legacy_recovery or source.is_file():
             from backend.backup import backup

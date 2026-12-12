@@ -6,19 +6,25 @@ import sys
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from warehouse_smoke import call, register
+from warehouse_smoke import add_member, call, register
 
 
-def main():
+def main(restart=None):
     peer_call = partial(call, base_url=sys.argv[2]) if len(sys.argv) > 2 else call
-    owner, editor, reader = (register()["token"] for _ in range(3))
+    editor_account, reader_account = register(), register()
+    owner, editor, reader = register()["token"], editor_account["token"], reader_account["token"]
     warehouse = call("/warehouses", 201, owner, "POST", {"name": "到货验收仓"})
     other = call("/warehouses", 201, owner, "POST", {"name": "同号隔离仓"})
     path = f"/warehouses/{warehouse['id']}"
     foreign = f"/warehouses/{other['id']}"
-    for token, role in ((editor, "editor"), (reader, "reader")):
-        invitation = call(path + "/invites", 201, owner, "POST", {"role": role})
-        call("/invites/join", 200, token, "POST", {"code": invitation["code"]})
+    add_member(path, owner, editor_account, editor=True)
+    add_member(path, owner, reader_account)
+
+    def warehouse_clock(token=owner):
+        summary = next(w for w in call("/warehouses", token=token) if w["id"] == warehouse["id"])
+        return summary["revision"], summary["updated_ms"]
+
+    initial_revision, initial_time = warehouse_clock()
 
     def part(name, sku, route=path, **data):
         return call(route + "/components", 201, owner, "POST", {"name": name, "sku": sku, **data})
@@ -66,6 +72,16 @@ def main():
         {"line": 4, "description": "六芯线束 Rev.B", "quantity": 3, "location": b2},
     ]
     drafts = path + "/intake-drafts/"
+    named = call(drafts.rstrip("/"), 201, editor, "POST", {"title": "验收草稿"})
+    named_path = drafts + named["id"]
+    assert call(named_path, token=reader)["rows"] == []
+    rename = {"version": named["version"], "title": "第二批来料"}
+    call(named_path, 403, reader, "PATCH", rename)
+    call(named_path, 200, editor, "PATCH", rename)
+    call(named_path, 409, editor, "PATCH", rename)
+    revision, changed_at = warehouse_clock(reader)
+    assert revision > initial_revision and changed_at >= initial_time > 0
+    assert next(d for d in call(drafts.rstrip("/"), token=reader) if d["id"] == named["id"])["title"] == "第二批来料"
 
     def save(rows, version=0, endpoint=None, token=owner, expected=200):
         return call(endpoint or drafts + str(uuid4()), expected, token, "POST", {"version": version, "rows": rows})
@@ -118,6 +134,15 @@ def main():
     assert sorted(entry["delta"] for entry in ledger if entry["reference"] == response["receipt"]) == [3, 25]
 
     resumed = peer_call(endpoint, token=editor)
+    if restart:
+        restart()
+        assert peer_call(named_path, token=reader)["title"] == "第二批来料"
+        assert peer_call(endpoint, token=editor) == resumed
+        assert peer_call(balance, token=reader)[0]["quantity"] == 37
+        assert peer_call(movements, token=editor)["items"] == ledger
+        assert call(endpoint + "/confirm", token=owner, method="POST", body=winning_payload) == response
+        assert peer_call(balance, token=reader)[0]["quantity"] == 37
+        print("Service restart preserved the pending draft, balance, ledger and receipt replay")
     source[2]["component"] = r5["id"]
     saved = save(source, resumed["version"], endpoint, editor)
     second = call(endpoint + "/confirm", token=editor, method="POST", body=confirmation(saved))
