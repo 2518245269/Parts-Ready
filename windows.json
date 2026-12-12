@@ -1,9 +1,9 @@
 {
-  "version": "0.3.8",
-  "notes": "可设置自动检查更新的间隔。运行时发现新版，下次打开会提醒。此版本首次需手动解压，此后可确认更新并重启，原仓库和登录信息继续使用。",
-  "file": "ComponentInventory-0.3.8-windows-x64.zip",
-  "url": "./versions/0.3.8/ComponentInventory-0.3.8-windows-x64.zip",
-  "bytes": 23597519,
-  "sha256": "56b663c7783afa2932dbcdefe4f7d98d32d9c111b1b946b9e3edf65eed1aae67",
-  "sourceCommit": "a4cc49995bd4c04585b152c4ab03216b9c5ab56a"
+  "version": "0.3.9",
+  "notes": "使用新版更新助手升级成功后，只保留上一版程序和升级前的 SQLite 快照。更新失败时可回退。",
+  "file": "ComponentInventory-0.3.9-windows-x64.zip",
+  "url": "./versions/0.3.9/ComponentInventory-0.3.9-windows-x64.zip",
+  "bytes": 23599561,
+  "sha256": "99288a7efca3ae170b2c43664a683dcce89760cc40e4268ed9a3d29163dbfa7e",
+  "sourceCommit": "624262db8b258fd5c61285c69698990cf4b88f14"
 }
