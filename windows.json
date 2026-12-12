@@ -1,9 +1,9 @@
 {
-  "version": "0.3.9",
-  "notes": "使用新版更新助手升级成功后，只保留上一版程序和升级前的 SQLite 快照。更新失败时可回退。",
-  "file": "ComponentInventory-0.3.9-windows-x64.zip",
-  "url": "./versions/0.3.9/ComponentInventory-0.3.9-windows-x64.zip",
-  "bytes": 23599561,
-  "sha256": "99288a7efca3ae170b2c43664a683dcce89760cc40e4268ed9a3d29163dbfa7e",
-  "sourceCommit": "624262db8b258fd5c61285c69698990cf4b88f14"
+  "version": "0.3.10",
+  "notes": "支持自行部署私有仓库服务、管理员与黑名单管理、共享草稿命名。使用私有服务时请同时更新服务端。",
+  "file": "ComponentInventory-0.3.10-windows-x64.zip",
+  "url": "./versions/0.3.10/ComponentInventory-0.3.10-windows-x64.zip",
+  "bytes": 23599854,
+  "sha256": "d092b29b96a765281e11c5d3204ebf991f89ecfbba9b6020dc697129bf48b2b0",
+  "sourceCommit": "2446aaa1cdbb0a15ca89c69b32a1c0dea9b05a1d"
 }
