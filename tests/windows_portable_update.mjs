@@ -85,7 +85,7 @@ async function click(label) { await evaluate(`${button(label)}.click()`) }
 async function waitFor(expression) { await until(() => evaluate(expression), expression) }
 
 async function installStaged(fail) {
-  const work = await mkdtemp(join(root, '.parts-ready-update-'))
+  const work = join(root, '.parts-ready-update-' + crypto.randomUUID().replaceAll('-', ''))
   await cp(source, join(work, 'new'), { recursive: true })
   if (fail) await cp(join(process.env.WINDIR, 'System32', 'where.exe'), join(work, 'new', 'Inventory.Build.exe'))
   const helperPath = join(work, 'Inventory.Update.exe')
@@ -103,6 +103,8 @@ async function installStaged(fail) {
     assert.equal(exitCode, 0)
   }
   await connectToUpdatedClient()
+  if (fail && helper.exitCode === null) helper.kill()
+  return work
 }
 
 async function connectToUpdatedClient() {
@@ -159,6 +161,7 @@ try {
   await cdp('Page.reload')
   await waitFor(`!!${button('查看更新')}`)
 
+  let firstBackup
   if (mode === '--official') {
     const manifest = await fetch('https://raw.githubusercontent.com/2518245269/Parts-Ready/refs/heads/codex/windows-updates/windows.json',
       { redirect: 'error', cache: 'no-store' }).then(response => response.json())
@@ -170,18 +173,31 @@ try {
       'Official package did not replace the old directory', 45000)
     await connectToUpdatedClient()
   } else {
-    await installStaged(false)
+    firstBackup = await installStaged(false)
   }
   await waitFor(`!!${button('查看更新')}`)
   await waitFor('document.body.innerText.includes("升级验收仓")')
   await evaluate('[...document.querySelectorAll("button")].find(b => b.textContent.includes("升级验收仓")).click()')
   await waitFor(`!!${button('退出登录')}`)
-  assert.ok((await readdir(join(root, 'backups'))).some(file => file.startsWith('before-update-')))
-
-  await installStaged(true)
+  const failedUpdate = await installStaged(true)
   await waitFor('document.body.innerText.includes("升级验收仓")')
   await evaluate('[...document.querySelectorAll("button")].find(b => b.textContent.includes("升级验收仓")).click()')
   await waitFor(`!!${button('退出登录')}`)
+  if (firstBackup) {
+    assert.ok((await readdir(firstBackup)).includes('before-update.sqlite3'), 'Failed update removed the previous backup')
+    const otherInstall = join(root, '.parts-ready-update-' + crypto.randomUUID().replaceAll('-', ''))
+    await mkdir(join(otherInstall, 'previous'), { recursive: true })
+    await writeFile(join(otherInstall, 'completed-installation.txt'), join(root, 'Another installation'))
+    const manual = join(root, 'manual.sqlite3')
+    await writeFile(manual, 'manual snapshot')
+    const newestBackup = await installStaged(false)
+    assert.ok(!(await readdir(root)).includes(firstBackup.split('\\').at(-1)), 'Older backup directory remains')
+    assert.ok((await readdir(newestBackup)).includes('previous'))
+    assert.ok((await readdir(newestBackup)).includes('before-update.sqlite3'))
+    assert.ok((await readdir(otherInstall)).includes('previous'))
+    assert.ok((await readdir(failedUpdate)).includes('failed'))
+    assert.equal(await readFile(manual, 'utf8'), 'manual snapshot')
+  }
   console.log('Windows interval, next-launch reminder, directory swap, rollback, and saved login passed')
 } finally {
   socket?.close()

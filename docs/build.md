@@ -46,16 +46,16 @@ Windows 0.3.6 预置[官方更新清单](https://raw.githubusercontent.com/25182
 构建支持自动安装的便携包时，从项目根目录执行以下命令。ZIP 根目录包含 `Inventory.Build.exe`、`Inventory.Update.exe`、`portable-update.version`、`wwwroot` 和 `service`。
 
 ```powershell
-./clients/windows/build.ps1 -Version 0.3.8 -SkipInstaller `
-  -PortableArchive artifacts/ComponentInventory-0.3.8-windows-x64.zip
+./clients/windows/build.ps1 -Version 0.3.9 -SkipInstaller `
+  -PortableArchive artifacts/ComponentInventory-0.3.9-windows-x64.zip
 ```
 
 ```json
 {
-  "version": "0.3.8",
+  "version": "0.3.9",
   "notes": "更新内容",
-  "file": "ComponentInventory-0.3.8-windows-x64.zip",
-  "url": "./versions/0.3.8/ComponentInventory-0.3.8-windows-x64.zip",
+  "file": "ComponentInventory-0.3.9-windows-x64.zip",
+  "url": "./versions/0.3.9/ComponentInventory-0.3.9-windows-x64.zip",
   "bytes": 12345,
   "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }
@@ -66,6 +66,8 @@ Windows 0.3.6 预置[官方更新清单](https://raw.githubusercontent.com/25182
 自动更新在程序目录的上级创建 `.parts-ready-update-*`，先验证 ZIP 和解压结果，再关闭客户端、停止该安装目录的本机服务并备份 SQLite。旧程序保留在更新目录的 `previous`，快照位于本机应用数据的 `backups`。新版在原路径启动，随包服务和 WebView2 页面就绪后完成升级。启动检查失败时尝试回退程序及 SQLite；共享仓库仍由原服务器管理。部署目录及其上级均需可写。
 
 可运行 `node tests/windows_portable_update.mjs <便携 ZIP>`，使用独立端口、用户配置和 SQLite 文件验证 Windows 更新接续。
+
+0.3.9 便携更新助手把此次更新的 SQLite 快照和上一版程序放在同一个更新目录。每次确认新版启动成功后，只保留当前安装目录的上一版及其快照。清理范围是同一安装的已完成更新目录。0.3.8 留下的目录没有安装归属记录，可在确认无需回退后手动清理。
 
 安装版启动时自动检查并启动随包的本机服务，地址为 `http://127.0.0.1:8766`，数据默认保存在 `%LOCALAPPDATA%\ComponentInventory\data\inventory.sqlite3`。独立的 8766 端口用于保留 0.2.0 开发服务及其原有数据。要继续使用原仓库，在登录页下方的“仓库服务设置”选择已升级的原服务地址。升级原服务前先备份其数据文件。
 

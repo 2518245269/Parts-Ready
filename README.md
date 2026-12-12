@@ -6,7 +6,7 @@
 
 Parts-Ready helps electronics labs manage shared component inventory, find parts by location, and check a bill of materials against stock to see what’s missing before a build.
 
-Windows x64 便携版 **0.3.8** 支持定时检查和确认后原地更新。Android 调试包属于早期版本，iOS 工程供开发构建。各版本的交付范围见 [版本记录](CHANGELOG.md)。
+Windows x64 便携版 **0.3.9** 支持定时检查和确认后原地更新。Android 调试包属于早期版本，iOS 工程供开发构建。各版本的交付范围见 [版本记录](CHANGELOG.md)。
 
 ## 功能目录
 
@@ -42,13 +42,13 @@ Windows x64 便携版 **0.3.8** 支持定时检查和确认后原地更新。And
 
 ### Windows 开发版
 
-下载 [Windows 0.3.8 x64 ZIP](https://raw.githubusercontent.com/2518245269/Parts-Ready/refs/heads/codex/windows-updates/versions/0.3.8/ComponentInventory-0.3.8-windows-x64.zip)，解压到独立且可写的程序目录，双击 `Inventory.Build.exe`。需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。便携包内含本机仓库服务。旧版本见 [GitHub Releases](https://github.com/2518245269/Parts-Ready/releases)。
+下载 [Windows 0.3.9 x64 ZIP](https://raw.githubusercontent.com/2518245269/Parts-Ready/refs/heads/codex/windows-updates/versions/0.3.9/ComponentInventory-0.3.9-windows-x64.zip)，解压到独立且可写的程序目录，双击 `Inventory.Build.exe`。需要 .NET Framework 4.8 和 Microsoft Edge WebView2 Evergreen Runtime。便携包内含本机仓库服务。旧版本见 [GitHub Releases](https://github.com/2518245269/Parts-Ready/releases)。
 
 第一次使用可注册账号并在「我的仓库」创建仓库。已有仓库时，沿用原仓库服务和原账号登录。共享仓库的 HTTPS 地址可在登录页的「仓库服务设置」中填写。
 
-从 0.3.6 正式版或 0.3.7 预览版升级时，可在「检查更新」页下载新版 ZIP。0.3.5 及更早开发版可填写[官方更新清单地址](https://raw.githubusercontent.com/2518245269/Parts-Ready/refs/heads/codex/windows-updates/windows.json)。首次切换前备份本机仓库，退出旧版并重启 Windows，把 0.3.8 解压到新目录再启动，避免旧版的本机服务继续占用端口。
+从 0.3.6 正式版或 0.3.7 预览版升级时，可在「检查更新」页下载新版 ZIP。0.3.5 及更早开发版可填写[官方更新清单地址](https://raw.githubusercontent.com/2518245269/Parts-Ready/refs/heads/codex/windows-updates/windows.json)。首次切换前备份本机仓库，退出旧版并重启 Windows，把 0.3.9 解压到新目录再启动，避免旧版的本机服务继续占用端口。
 
-从 0.3.8 便携版开始，在「检查更新」页可开启或关闭自动检查，设置 1–720 小时间隔，默认 24 小时。运行期间发现新版会在下次打开时提醒。软件关闭期间到期会在下次启动补查。发现官方新版后点「更新并重启」，应用会校验、替换程序并重启。新版启动失败会尝试恢复旧版本机程序和仓库数据。
+从 0.3.8 便携版开始，在「检查更新」页可开启或关闭自动检查，设置 1–720 小时间隔，默认 24 小时。运行期间发现新版会在下次打开时提醒。软件关闭期间到期会在下次启动补查。发现官方新版后点「更新并重启」，应用会校验、替换程序并重启。新版启动失败会尝试恢复旧版本机程序和仓库数据。使用 0.3.9 的更新助手升级成功后，只保留上一版程序及升级前的 SQLite 快照。
 
 切换后沿用原仓库地址、账号和已保存的密码。启动页继续按仓库列出名称、服务器和最近使用的账号。勾选「在此 Windows 记住密码」后，可点仓库直接进入。
 
